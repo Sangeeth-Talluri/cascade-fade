@@ -34,6 +34,8 @@ HTML = r"""<!DOCTYPE html>
   .markline{border-top:1px dashed var(--yel);color:var(--yel);text-align:center;margin:3px 0;font-size:11px}
   .trace{white-space:pre-wrap;word-break:break-word;font-size:12px}
   .skip{color:var(--dim)} .enter{color:var(--grn)} canvas{width:100%;display:block}
+  #demobanner{display:none;background:var(--blu);color:#06121f;font-weight:700;
+    text-align:center;padding:6px 10px;letter-spacing:1px}
   @media(max-width:900px){.w3,.w4,.w6,.w8{grid-column:span 12}}
 </style></head><body>
 <header>
@@ -41,6 +43,7 @@ HTML = r"""<!DOCTYPE html>
   <span class="dim">liquidation-hunting desk — simulated fills at mark, no real orders, no wallet</span>
   <span id="feed" style="margin-left:auto"></span>
 </header>
+<div id="demobanner">DEMO MODE — SAMPLE DATA ONLY · NO LIVE FEED · NOTHING HERE IS A REAL MARKET</div>
 <div style="padding:8px 14px 0" id="coins"></div>
 <div class="grid">
   <div class="panel w3"><h2>WALLET (PAPER)</h2><div id="wallet"></div></div>
@@ -48,7 +51,12 @@ HTML = r"""<!DOCTYPE html>
   <div class="panel w3"><h2>CASCADE METER <span class="est">(ESTIMATED FLOW)</span></h2><div id="meter"></div></div>
   <div class="panel w3"><h2>OUTCOMES</h2><div id="outcomes"></div></div>
 
-  <div class="panel w8"><h2>CHART — <span id="chartcoin"></span> 1m CANDLES + EST. LIQ LEVELS</h2>
+  <div class="panel w8"><h2>CHART — <span id="chartcoin"></span> CANDLES + EST. LIQ LEVELS
+    <span style="float:right">
+      <button data-tf="1" class="tfbtn on">1m</button>
+      <button data-tf="5" class="tfbtn">5m</button>
+      <button data-tf="15" class="tfbtn">15m</button>
+    </span></h2>
     <canvas id="chart" height="240"></canvas></div>
   <div class="panel w4"><h2>CLUSTER BOARD — BEST CLUSTER PER COIN, RANKED BY PULL</h2><div id="board"></div></div>
 
@@ -60,7 +68,13 @@ HTML = r"""<!DOCTYPE html>
   <div class="panel w12"><h2>ENGINE LOG</h2><div id="log" class="trace dim"></div></div>
 </div>
 <script>
-let SEL = null, S = null;
+let SEL = null, S = null, TF = 1;
+document.addEventListener("click", e => {
+  const b = e.target.closest(".tfbtn"); if(!b) return;
+  TF = Number(b.dataset.tf);
+  document.querySelectorAll(".tfbtn").forEach(x => x.classList.toggle("on", x === b));
+  if(S) render();
+});
 const $ = id => document.getElementById(id);
 const fmt$ = v => v==null ? "—" : "$" + Number(v).toLocaleString(undefined,{maximumFractionDigits:0});
 const fmtM = v => v==null ? "—" : "$" + (v/1e6).toFixed(1) + "M";
@@ -73,7 +87,9 @@ async function tick(){
 }
 function render(){
   const f = S.feed;
-  $("feed").innerHTML = (f.connected ? '<span class="grn">● LIVE FEED</span>' : '<span class="red">● FEED DOWN</span>')
+  $("demobanner").style.display = S.demo ? "block" : "none";
+  $("feed").innerHTML = (S.demo ? '<span style="color:var(--blu)">● DEMO FEED (SAMPLE DATA)</span>'
+    : f.connected ? '<span class="grn">● LIVE FEED</span>' : '<span class="red">● FEED DOWN</span>')
     + ' <span class="dim">trades ' + ((f.msgs&&f.msgs.trades)||0) + ' · books ' + ((f.msgs&&f.msgs.l2Book)||0)
     + ' · reconnects ' + f.reconnects + '</span>';
   $("coins").innerHTML = Object.keys(S.coins).map(c =>
@@ -137,11 +153,21 @@ function render(){
   $("log").innerHTML = (S.log||[]).join("<br>");
   drawChart(C); drawEq();
 }
+function aggregate(cd, tf){
+  if(tf <= 1 || !cd) return cd;
+  const out = []; let cur = null;
+  for(const c of cd){
+    const bucket = Math.floor(c[0] / (tf * 60000)) * tf * 60000;
+    if(!cur || cur[0] !== bucket){ cur = [bucket, c[1], c[2], c[3], c[4]]; out.push(cur); }
+    else { cur[2] = Math.max(cur[2], c[2]); cur[3] = Math.min(cur[3], c[3]); cur[4] = c[4]; }
+  }
+  return out;
+}
 function drawChart(C){
   const cv = $("chart"), ctx = cv.getContext("2d");
   const W = cv.width = cv.clientWidth * devicePixelRatio, H = cv.height = 240 * devicePixelRatio;
   ctx.clearRect(0,0,W,H);
-  const cd = C.candles; if(!cd || cd.length < 2) return;
+  const cd = aggregate(C.candles, TF); if(!cd || cd.length < 2) return;
   let lo = Math.min(...cd.map(c=>c[3])), hi = Math.max(...cd.map(c=>c[2]));
   for(const cl of C.clusters){ lo = Math.min(lo, cl.price); hi = Math.max(hi, cl.price); }
   const pad = (hi-lo)*0.05; lo -= pad; hi += pad;
@@ -175,23 +201,43 @@ tick(); setInterval(tick, 2000);
 """
 
 
-def serve(snapshot_provider, port: int):
+def serve(snapshot_provider, port: int, data_dir: str = None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
 
         def do_GET(self):
+            ctype = "application/json"
             if self.path.startswith("/api/state"):
                 body = json.dumps(snapshot_provider()).encode()
                 self.send_response(200)
-                self.send_header("Content-Type", "application/json")
+            elif self.path in ("/export/trades.csv", "/export/decisions.csv",
+                               "/export/summary.html"):
+                if not data_dir:
+                    self.send_response(404)
+                    body = b"exports not configured"
+                else:
+                    from .exports import (decisions_csv, load_store,
+                                          summary_html, trades_csv)
+                    store = load_store(data_dir)
+                    name = self.path.rsplit("/", 1)[-1]
+                    if name == "trades.csv":
+                        body, ctype = trades_csv(store).encode(), "text/csv"
+                    elif name == "decisions.csv":
+                        body, ctype = decisions_csv(store).encode(), "text/csv"
+                    else:
+                        body, ctype = summary_html(store).encode(), "text/html; charset=utf-8"
+                    self.send_response(200)
+                    self.send_header("Content-Disposition",
+                                     f'attachment; filename="{name}"')
             elif self.path == "/" or self.path.startswith("/?"):
                 body = HTML.encode()
+                ctype = "text/html; charset=utf-8"
                 self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
             else:
                 self.send_response(404)
                 body = b"not found"
+            self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)

@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
-"""Liquidation-hunting desk for Hyperliquid perps — PAPER TRADING ONLY.
+"""CascadeFade — liquidation-hunting desk for Hyperliquid perps.
+PAPER TRADING ONLY.
 
 Reads public market data, estimates liquidation clusters, and simulates
 fade trades against a paper account. It never connects a wallet, never
 signs anything, and never touches the exchange endpoint.
 
-Usage:  .venv/bin/python main.py [--config config.json] [--fresh] [--port N]
+Commands:
+  run       (default) live desk on public data   main.py [--fresh] [--port N]
+  demo      full desk on bundled sample data     main.py demo [--port N]
+  backtest  gate/burn model over history         main.py backtest --coin SOL --hours 24
+  export    CSV + HTML reports from the store    main.py export [--out-dir exports]
+  status    one-shot health / wallet summary     main.py status
+
 Dashboard: http://localhost:8787
 """
 import argparse
@@ -15,29 +22,100 @@ import threading
 
 from desk.config import load_config
 from desk.dashboard import serve
-from desk.engine import Engine
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+COMMANDS = ("demo", "backtest", "export", "status")
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default=None)
-    ap.add_argument("--fresh", action="store_true",
-                    help="ignore saved paper-wallet state and start over")
-    ap.add_argument("--port", type=int, default=None)
-    args = ap.parse_args()
+def _serve_dashboard(snapshot_provider, port):
+    t = threading.Thread(target=serve,
+                         args=(snapshot_provider, port),
+                         kwargs={"data_dir": os.path.join(ROOT, "data")},
+                         daemon=True)
+    t.start()
+    print(f"CascadeFade (PAPER) dashboard: http://localhost:{port}", flush=True)
 
+
+def cmd_run(args):
+    from desk.engine import Engine
     cfg = load_config(args.config)
     port = args.port or int(cfg["engine"]["dashboard_port"])
-    root = os.path.dirname(os.path.abspath(__file__))
-    engine = Engine(cfg, os.path.join(root, "data"), fresh=args.fresh)
-
-    t = threading.Thread(target=serve, args=(lambda: engine.snapshot, port), daemon=True)
-    t.start()
-    print(f"LIQ DESK (PAPER) dashboard: http://localhost:{port}", flush=True)
+    engine = Engine(cfg, os.path.join(ROOT, "data"), fresh=args.fresh)
+    _serve_dashboard(lambda: engine.snapshot, port)
     try:
         asyncio.run(engine.run())
     except KeyboardInterrupt:
         print("stopped")
+
+
+def cmd_demo(args):
+    from desk.demo import DemoEngine
+    cfg = load_config(args.config)
+    port = args.port or int(cfg["engine"]["dashboard_port"])
+    demo = DemoEngine(cfg)
+    _serve_dashboard(lambda: demo.snapshot, port)
+    print("DEMO MODE — sample data only, no live feed.", flush=True)
+    try:
+        demo.run()
+    except KeyboardInterrupt:
+        print("stopped")
+
+
+def cmd_backtest(args):
+    from desk.backtest import main as backtest_main
+    backtest_main(args)
+
+
+def cmd_export(args):
+    from desk.exports import main as export_main
+    export_main(args)
+
+
+def cmd_status(args):
+    from desk.status import main as status_main
+    status_main(args)
+
+
+def main():
+    import sys
+    argv = sys.argv[1:]
+    cmd = "run"
+    if argv and argv[0] in COMMANDS:
+        cmd, argv = argv[0], argv[1:]
+    elif argv and argv[0] == "run":
+        argv = argv[1:]
+
+    ap = argparse.ArgumentParser(prog=f"main.py {cmd}")
+    ap.add_argument("--config", default=None)
+    if cmd in ("run", "demo"):
+        ap.add_argument("--port", type=int, default=None)
+    if cmd == "run":
+        ap.add_argument("--fresh", action="store_true",
+                        help="ignore saved paper-wallet state and start over")
+        ap.add_argument("--demo", action="store_true",
+                        help="alias for the demo command")
+    if cmd == "backtest":
+        ap.add_argument("--coin", default="SOL")
+        ap.add_argument("--hours", type=float, default=24.0)
+        ap.add_argument("--interval", default="1m")
+        ap.add_argument("--oi-usd", type=float, default=None,
+                        help="assumed open interest $ (default: live ctx, else $100M)")
+        ap.add_argument("--depth-usd", type=float, default=None,
+                        help="assumed book depth $ within the band")
+        ap.add_argument("--out", default=None, help="write the JSON report here")
+        ap.add_argument("--candles-json", default=None,
+                        help="read candles from a local JSON file instead of the API")
+    if cmd == "export":
+        ap.add_argument("--data-dir", default=os.path.join(ROOT, "data"))
+        ap.add_argument("--out-dir", default=os.path.join(ROOT, "exports"))
+    if cmd == "status":
+        ap.add_argument("--data-dir", default=os.path.join(ROOT, "data"))
+        ap.add_argument("--port", type=int, default=None)
+    args = ap.parse_args(argv)
+    if cmd == "run" and getattr(args, "demo", False):
+        cmd = "demo"
+    {"run": cmd_run, "demo": cmd_demo, "backtest": cmd_backtest,
+     "export": cmd_export, "status": cmd_status}[cmd](args)
 
 
 if __name__ == "__main__":
