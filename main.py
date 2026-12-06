@@ -110,6 +110,15 @@ def main():
         ap.add_argument("--out", default=None, help="write the JSON report here")
         ap.add_argument("--candles-json", default=None,
                         help="read candles from a local JSON file instead of the API")
+        ap.add_argument("--latency-ms", type=float, default=None,
+                        help="fill model: entry latency in ms (fills at a later print)")
+        ap.add_argument("--slippage-bps", type=float, default=None,
+                        help="fill model: slippage charged on every fill, in bps")
+        ap.add_argument("--fee-bps", type=float, default=None,
+                        help="fill model: fee per side, in bps of notional")
+        ap.add_argument("--queue-usd", type=float, default=None,
+                        help="fill model: $ that must trade through the entry "
+                             "level before the fill counts (queue position)")
     if cmd == "export":
         ap.add_argument("--data-dir", default=os.path.join(ROOT, "data"))
         ap.add_argument("--out-dir", default=os.path.join(ROOT, "exports"))

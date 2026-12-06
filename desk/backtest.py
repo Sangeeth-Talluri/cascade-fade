@@ -16,12 +16,20 @@ at all. So a backtest here is MODEL-ON-MODEL:
     high/low -> close) carrying the candle's real volume, so the cascade
     tracker's burn/rate machinery sees a plausible trade stream — it is
     NOT the real trade tape, and real intra-candle order is unknowable;
-  * fills are simulated at print prices, no slippage, no fees.
+  * fills follow the FILL MODEL (backtest.fill_model / --latency-ms,
+    --slippage-bps, --fee-bps, --queue-usd): slippage and fees are
+    charged on every fill; with latency, an entry fills at a later
+    print's price, not the decision price; with a queue-ahead amount, an
+    entry fills only after that much notional has traded through the
+    entry level (queue position), and can miss entirely. All four are 0
+    by default, which reproduces the original at-print fills. These are
+    still MODELS — a better class of assumption, not the real tape.
 
 Treat results as an indication of how the GATE behaves on historical
 price paths, never as a promise of live or paper performance.
 """
 import json
+import math
 import tempfile
 import time
 
@@ -33,8 +41,96 @@ from .strategies import build_strategy
 
 INTERVAL_MS = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000}
 DISCLAIMER = ("MODEL-ON-MODEL: clusters/depth are assumptions, candles are "
-              "expanded into synthetic prints, fills have no slippage/fees. "
+              "expanded into synthetic prints, fills follow the configured "
+              "fill model (latency/queue/slippage/fees). "
               "Indicative only — not a promise of performance.")
+
+FILL_MODEL_KEYS = ("latency_ms", "slippage_bps", "fee_bps", "queue_ahead_usd")
+
+
+def fill_model_from(cfg: dict, override: dict = None) -> dict:
+    fm = {k: 0.0 for k in FILL_MODEL_KEYS}
+    fm.update({k: float(v) for k, v in
+               ((cfg.get("backtest", {}) or {}).get("fill_model", {}) or {}).items()
+               if k in fm})
+    if override:
+        fm.update({k: float(v) for k, v in override.items() if k in fm})
+    return fm
+
+
+class FillModelBroker(PaperBroker):
+    """PaperBroker + the backtest fill model: latency (entry executes at
+    a later print) and queue position (entry executes only after
+    `queue_ahead_usd` of notional trades through the entry level;
+    otherwise the fill is MISSED and the gate's entry never happens)."""
+
+    def __init__(self, cfg, state=None, fill_model: dict = None,
+                 print_spacing_ms: float = 15_000.0, max_hold_seconds: float = 1800.0):
+        fm = fill_model or {k: 0.0 for k in FILL_MODEL_KEYS}
+        super().__init__(cfg, state, slippage_bps=fm["slippage_bps"],
+                         fee_bps=fm["fee_bps"])
+        self.fm = fm
+        self.delay_prints = (math.ceil(fm["latency_ms"] / print_spacing_ms)
+                             if fm["latency_ms"] > 0 else 0)
+        self.max_hold_seconds = max_hold_seconds
+        self.pending = []        # [{pos, prints_left, queue_seen}]
+        self.fills_filled = 0
+        self.fills_missed = 0
+
+    @property
+    def model_active(self) -> bool:
+        return self.delay_prints > 0 or self.fm["queue_ahead_usd"] > 0
+
+    def open_position(self, coin, direction, entry_px, risk_usd, stop_px,
+                      tp_px, now=None, meta=None):
+        pos = super().open_position(coin, direction, entry_px, risk_usd,
+                                    stop_px, tp_px, now=now, meta=meta)
+        if pos is not None and self.model_active:
+            self.positions.remove(pos)
+            self.pending.append({"pos": pos, "prints_left": self.delay_prints,
+                                 "queue_seen": 0.0})
+        return pos
+
+    def advance_fills(self, coin: str, px: float, notional_usd: float, ts: float):
+        """One print: move pending entries toward (or to) their fill."""
+        for item in list(self.pending):
+            pos = item["pos"]
+            if pos["coin"] != coin:
+                continue
+            if ts - pos["opened_ts"] > self.max_hold_seconds:
+                self._miss(item)
+                continue
+            if item["prints_left"] > 0:
+                item["prints_left"] -= 1
+                if item["prints_left"] > 0:
+                    continue
+            q = pos["quoted_entry"]
+            through = px <= q if pos["direction"] > 0 else px >= q
+            if through:
+                item["queue_seen"] += notional_usd
+            if item["queue_seen"] >= self.fm["queue_ahead_usd"]:
+                ratio = px / q if q else 1.0
+                pos["entry"] *= ratio
+                pos["stop"] *= ratio
+                pos["tp"] *= ratio
+                pos["opened_ts"] = ts
+                self.positions.append(pos)
+                self.pending.remove(item)
+                self.fills_filled += 1
+
+    def _miss(self, item):
+        pos = item["pos"]
+        self.pending.remove(item)
+        self.fills_missed += 1
+        self.stats["fades"] -= 1
+        if pos["direction"] > 0:
+            self.stats["longs"] -= 1
+        else:
+            self.stats["shorts"] -= 1
+
+    def cancel_pending(self):
+        for item in list(self.pending):
+            self._miss(item)
 
 
 def fetch_candles(rest, coin: str, interval: str, start_ms: int, end_ms: int,
@@ -76,14 +172,18 @@ def candle_prints(candle, interval_ms: int, fallback_notional: float):
 
 
 def run_backtest(cfg: dict, coin: str, candles: list, oi_usd: float,
-                 depth_usd: float, interval: str = "1m") -> dict:
+                 depth_usd: float, interval: str = "1m",
+                 fill_model: dict = None) -> dict:
     """Pure replay: no network, no live store. Returns the report dict."""
     interval_ms = INTERVAL_MS[interval]
+    fm = fill_model_from(cfg, fill_model)
     rows = [_norm_candle(c) for c in candles]
     rows.sort(key=lambda r: r[0])
     tmp = tempfile.mkdtemp(prefix="cascadefade-backtest-")
     store = Store(tmp)
-    broker = PaperBroker(cfg, None)
+    broker = FillModelBroker(cfg, None, fill_model=fm,
+                             print_spacing_ms=interval_ms / 4.0,
+                             max_hold_seconds=float(cfg["exits"]["max_hold_seconds"]))
     tracker = CascadeTracker(cfg)
     strategy = build_strategy(cfg, tracker, broker, store)
     marks, depths = {coin: 0.0}, {coin: depth_usd}
@@ -97,6 +197,7 @@ def run_backtest(cfg: dict, coin: str, candles: list, oi_usd: float,
         for ts, px, sz in candle_prints(row, interval_ms, depth_usd):
             marks[coin] = px
             tracker.on_trade(coin, px, sz, ts, clusters)
+            broker.advance_fills(coin, px, px * sz, ts)
             closed = broker.check_exits(coin, px, ts)
             if closed:
                 strategy.note_closed_trades(closed)
@@ -113,6 +214,7 @@ def run_backtest(cfg: dict, coin: str, candles: list, oi_usd: float,
         equity_curve.append([ts_end, broker.equity + broker.unrealized(marks)])
 
     # realize anything still open at the final mark, so the report is final
+    broker.cancel_pending()
     last_px = rows[-1][4] if rows else 0.0
     end_ts = equity_curve[-1][0] if equity_curve else 0.0
     for pos in list(broker.positions):
@@ -137,7 +239,12 @@ def run_backtest(cfg: dict, coin: str, candles: list, oi_usd: float,
             "clusters": "rebuilt per candle, anchored at candle open, "
                         "configured leverage distribution",
             "prints": "4 synthetic prints per candle carrying candle volume",
-            "fills": "at print price, no slippage, no fees",
+            "fills": ("fill model: latency {} ms, queue-ahead ${:,.0f}, "
+                      "slippage {} bps, fees {} bps (all 0 = original "
+                      "at-print fills)").format(
+                          fm["latency_ms"], fm["queue_ahead_usd"],
+                          fm["slippage_bps"], fm["fee_bps"]),
+            "fill_model": fm,
         },
         "results": {
             "trades": len(closed), "wins": wins, "losses": losses,
@@ -146,6 +253,7 @@ def run_backtest(cfg: dict, coin: str, candles: list, oi_usd: float,
             "start_equity": start_eq, "final_equity": broker.equity,
             "return_pct": (broker.equity / start_eq - 1.0) * 100.0 if start_eq else 0.0,
             "fades": broker.stats["fades"], "skips": strategy.skips,
+            "fills_filled": broker.fills_filled, "fills_missed": broker.fills_missed,
             "cascades_seen": len(cascades_seen),
             "cascades_finished": len(tracker.finished),
         },
@@ -169,18 +277,28 @@ def _read_trades(store):
 
 def render_text(r: dict) -> str:
     res = r["results"]
-    return "\n".join([
+    fm = r["assumptions"].get("fill_model", {})
+    lines = [
         f"CascadeFade BACKTEST — {r['coin']} {r['interval']} · {r['candles']} candles (PAPER)",
         f"  {r['disclaimer']}",
         f"  assumptions : OI ${r['assumptions']['oi_usd_constant']:,.0f} (constant), "
         f"depth ${r['assumptions']['depth_usd_constant']:,.0f} (constant)",
+    ]
+    if any(fm.get(k) for k in ("latency_ms", "slippage_bps", "fee_bps", "queue_ahead_usd")):
+        lines.append(
+            f"  fill model  : latency {fm['latency_ms']:g} ms · queue-ahead "
+            f"${fm['queue_ahead_usd']:,.0f} · slippage {fm['slippage_bps']:g} bps · "
+            f"fees {fm['fee_bps']:g} bps · fills {res['fills_filled']} filled, "
+            f"{res['fills_missed']} MISSED")
+    lines += [
         f"  cascades    : {res['cascades_seen']} seen, {res['cascades_finished']} finished",
         f"  gate        : {res['fades']} fades taken, {res['skips']} skips",
         f"  trades      : {res['trades']} closed (W {res['wins']} / L {res['losses']}), "
         f"win rate {res['win_rate']*100:.1f}%",
         f"  PnL         : ${res['gross_pnl']:,.2f} · equity ${res['start_equity']:,.2f} "
         f"-> ${res['final_equity']:,.2f} ({res['return_pct']:+.2f}%)",
-    ])
+    ]
+    return "\n".join(lines)
 
 
 def main(args):
@@ -212,7 +330,14 @@ def main(args):
     depth = args.depth_usd
     if depth is None:
         depth = float(cfg.get("backtest", {}).get("assumed_depth_usd", 6_000_000.0))
-    report = run_backtest(cfg, args.coin, candles, oi, depth, args.interval)
+    override = {}
+    for attr, key in (("latency_ms", "latency_ms"), ("slippage_bps", "slippage_bps"),
+                      ("fee_bps", "fee_bps"), ("queue_usd", "queue_ahead_usd")):
+        v = getattr(args, attr, None)
+        if v is not None:
+            override[key] = v
+    report = run_backtest(cfg, args.coin, candles, oi, depth, args.interval,
+                          fill_model=override or None)
     print(render_text(report))
     if args.out:
         with open(args.out, "w") as f:

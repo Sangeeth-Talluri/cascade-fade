@@ -18,8 +18,13 @@ from .risk import RiskGuard, load_ceilings
 
 
 class PaperBroker:
-    def __init__(self, cfg: dict, state: dict = None):
+    def __init__(self, cfg: dict, state: dict = None,
+                 slippage_bps: float = 0.0, fee_bps: float = 0.0):
         p = cfg["paper"]
+        # Fill-model knobs (backtest realism): default 0 = fills at the
+        # quoted price, no fees — the live paper desk uses these defaults.
+        self.slippage_bps = float(slippage_bps)
+        self.fee_bps = float(fee_bps)
         state = state or {}
         self.ceilings = load_ceilings(cfg)
         self.sim_leverage = min(float(p["sim_leverage"]),
@@ -68,8 +73,12 @@ class PaperBroker:
             return None
         risk_usd = self.guard.clamp_risk(risk_usd, self.equity)
         self.last_block_reason = ""
-        dist = abs(entry_px - stop_px) / entry_px
-        if dist <= 0 or entry_px <= 0:
+        # slippage: you never get the quoted price — longs pay up, shorts
+        # get less. (Backtest fill model; 0 on the live paper desk.)
+        slip = self.slippage_bps / 10000.0
+        eff_entry = entry_px * (1 + direction * slip) if slip else entry_px
+        dist = abs(eff_entry - stop_px) / eff_entry
+        if dist <= 0 or eff_entry <= 0:
             return None
         notional = risk_usd / dist
         margin = notional / self.sim_leverage
@@ -80,7 +89,8 @@ class PaperBroker:
             margin = self.equity
         pos = {
             "id": uuid.uuid4().hex[:10], "coin": coin, "direction": direction,
-            "entry": entry_px, "stop": stop_px, "tp": tp_px,
+            "entry": eff_entry, "quoted_entry": entry_px,
+            "stop": stop_px, "tp": tp_px,
             "notional": notional, "risk_usd": risk_usd, "margin": margin,
             "opened_ts": now, "meta": meta or {},
         }
@@ -132,7 +142,11 @@ class PaperBroker:
         return closed
 
     def _close(self, pos, exit_px, reason, now):
-        pnl = pos["direction"] * (exit_px - pos["entry"]) / pos["entry"] * pos["notional"]
+        slip = self.slippage_bps / 10000.0
+        eff_exit = exit_px * (1 - pos["direction"] * slip) if slip else exit_px
+        pnl = pos["direction"] * (eff_exit - pos["entry"]) / pos["entry"] * pos["notional"]
+        fees = self.fee_bps / 10000.0 * pos["notional"] * 2 if self.fee_bps else 0.0
+        pnl -= fees
         self.equity += pnl
         self.positions.remove(pos)
         self.stats["trades"] += 1
@@ -144,7 +158,9 @@ class PaperBroker:
         return {
             "id": pos["id"], "coin": pos["coin"],
             "direction": "long" if pos["direction"] > 0 else "short",
-            "entry": pos["entry"], "exit": exit_px, "reason": reason,
+            "entry": pos["entry"], "exit": eff_exit, "quoted_exit": exit_px,
+            "fees": fees,
+            "reason": reason,
             "notional": pos["notional"], "risk_usd": pos["risk_usd"],
             "pnl": pnl, "opened_ts": pos["opened_ts"], "closed_ts": now,
             "meta": pos.get("meta", {}),
