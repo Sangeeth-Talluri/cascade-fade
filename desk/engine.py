@@ -9,6 +9,7 @@ from .alerts import Alerter
 from .broker import PaperBroker
 from .cascade import CascadeTracker
 from .feed import RestClient, WsFeed
+from .logutil import get_logger, setup_logging
 from .store import Store
 from .strategy import Strategy
 
@@ -16,6 +17,8 @@ from .strategy import Strategy
 class Engine:
     def __init__(self, cfg: dict, data_dir: str, fresh: bool = False):
         self.cfg = cfg
+        setup_logging(cfg)
+        self.logger = get_logger("engine")
         self.rest = RestClient()
         self.store = Store(data_dir)
         state = None if fresh else self.store.load_state()
@@ -46,6 +49,7 @@ class Engine:
         line = f"[{time.strftime('%H:%M:%S')}] {msg}"
         self.log_lines.append(line)
         self.log_lines = self.log_lines[-50:]
+        self.logger.info(msg)
         print(line, flush=True)
 
     # ---- universe ------------------------------------------------------
@@ -229,6 +233,7 @@ class Engine:
         b = self.broker
         snap = {
             "ts": now, "mode": "PAPER TRADING — simulated fills only",
+            "started_ts": self.started_ts, "uptime_s": now - self.started_ts,
             "feed": {"connected": bool(self.feed and self.feed.connected),
                      "msgs": self.feed.msg_counts if self.feed else {},
                      "reconnects": self.feed.reconnects if self.feed else 0,

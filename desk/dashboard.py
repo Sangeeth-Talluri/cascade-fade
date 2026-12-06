@@ -204,16 +204,107 @@ tick(); setInterval(tick, 2000);
 """
 
 
-def serve(snapshot_provider, port: int, data_dir: str = None):
+def health_payload(snap: dict) -> dict:
+    """Machine-readable health for monitors: is the process up, is the
+    feed connected, how stale is the last message, what's the wallet."""
+    feed = snap.get("feed", {}) or {}
+    wallet = snap.get("wallet", {}) or {}
+    demo = bool(snap.get("demo"))
+    connected = bool(feed.get("connected"))
+    age = feed.get("last_msg_age_s")
+    stale = (age is not None and age > 120) and not demo
+    return {
+        "status": "ok" if (connected and not stale) or demo else "degraded",
+        "paper": True,
+        "demo": demo,
+        "ts": snap.get("ts"),
+        "uptime_s": snap.get("uptime_s"),
+        "feed": {"connected": connected, "last_msg_age_s": age,
+                 "reconnects": feed.get("reconnects", 0),
+                 "msgs": feed.get("msgs", {})},
+        "wallet": {"equity": wallet.get("equity"),
+                   "open_positions": len(wallet.get("positions", []))},
+        "strategy": snap.get("strategy"),
+        "entries_halted": bool(snap.get("entries_halted")),
+    }
+
+
+def metrics_text(snap: dict) -> str:
+    """Prometheus text exposition built from the dashboard snapshot."""
+    w = snap.get("wallet", {}) or {}
+    o = snap.get("outcomes", {}) or {}
+    f = snap.get("feed", {}) or {}
+    lines = []
+
+    def gauge(name, helptext, value):
+        if value is None:
+            return
+        lines.append(f"# HELP {name} {helptext}")
+        lines.append(f"# TYPE {name} gauge")
+        lines.append(f"{name} {float(value)}")
+
+    def counter(name, helptext, value):
+        if value is None:
+            return
+        lines.append(f"# HELP {name} {helptext}")
+        lines.append(f"# TYPE {name} counter")
+        lines.append(f"{name} {float(value)}")
+
+    gauge("cascadefade_equity_usd", "Paper equity in USD (simulated).", w.get("equity"))
+    gauge("cascadefade_pnl_all_usd", "All-time paper PnL in USD.", w.get("pnl_all"))
+    gauge("cascadefade_pnl_today_usd", "Paper PnL since local midnight.", w.get("pnl_today"))
+    gauge("cascadefade_unrealized_usd", "Unrealized paper PnL of open positions.", w.get("unrealized"))
+    counter("cascadefade_trades_total", "Closed paper trades.", w.get("trades"))
+    counter("cascadefade_wins_total", "Winning closed paper trades.", w.get("wins"))
+    counter("cascadefade_losses_total", "Losing closed paper trades.", w.get("losses"))
+    counter("cascadefade_fades_total", "Paper fades opened.", o.get("fades"))
+    counter("cascadefade_gate_skips_total", "Gate evaluations that refused entry.", o.get("skips"))
+    counter("cascadefade_cascades_finished_total", "Cascades that finished.", o.get("cascades_finished"))
+    gauge("cascadefade_open_positions", "Open paper positions.", len(w.get("positions", [])))
+    gauge("cascadefade_feed_connected", "1 if the market-data feed is connected.", 1 if f.get("connected") else 0)
+    counter("cascadefade_feed_reconnects_total", "Feed reconnects.", f.get("reconnects"))
+    gauge("cascadefade_uptime_seconds", "Seconds since the engine started.", snap.get("uptime_s"))
+    for ch, n in sorted((f.get("msgs") or {}).items()):
+        lines.append("# HELP cascadefade_feed_messages_total Messages per feed channel.")
+        lines.append("# TYPE cascadefade_feed_messages_total counter")
+        lines.append(f'cascadefade_feed_messages_total{{channel="{ch}"}} {float(n)}')
+    return "\n".join(lines) + "\n"
+
+
+def serve(snapshot_provider, port: int, data_dir: str = None,
+          settings_api=None, signal_sink=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
+
+        def _send(self, code, body: bytes, ctype: str, extra=None):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
 
         def do_GET(self):
             ctype = "application/json"
             if self.path.startswith("/api/state"):
                 body = json.dumps(snapshot_provider()).encode()
                 self.send_response(200)
+            elif self.path == "/health":
+                body = json.dumps(health_payload(snapshot_provider())).encode()
+                self.send_response(200)
+            elif self.path == "/metrics":
+                body = metrics_text(snapshot_provider()).encode()
+                ctype = "text/plain; version=0.0.4; charset=utf-8"
+                self.send_response(200)
+            elif self.path == "/api/settings":
+                if settings_api is None:
+                    self.send_response(404)
+                    body = b"settings not configured"
+                else:
+                    body = json.dumps(settings_api["get"]()).encode()
+                    self.send_response(200)
             elif self.path in ("/export/trades.csv", "/export/decisions.csv",
                                "/export/summary.html"):
                 if not data_dir:
@@ -244,6 +335,56 @@ def serve(snapshot_provider, port: int, data_dir: str = None):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length else b""
+            try:
+                payload = json.loads(raw.decode() or "{}")
+            except Exception:
+                self._send(400, b'{"error": "invalid JSON"}', "application/json")
+                return
+            if self.path == "/api/settings":
+                if settings_api is None:
+                    self._send(404, b'{"error": "settings not configured"}',
+                               "application/json")
+                    return
+                token = os.environ.get("CASCADEFADE_SETTINGS_TOKEN", "")
+                if token and self.headers.get("X-CascadeFade-Token") != token:
+                    self._send(403, b'{"error": "bad or missing settings token"}',
+                               "application/json")
+                    return
+                try:
+                    applied = settings_api["apply"](payload)
+                except ValueError as e:
+                    self._send(400, json.dumps({"error": str(e)}).encode(),
+                               "application/json")
+                    return
+                self._send(200, json.dumps({"applied": applied}).encode(),
+                           "application/json")
+            elif self.path == "/signal":
+                if signal_sink is None:
+                    self._send(404, b'{"error": "signal intake not configured"}',
+                               "application/json")
+                    return
+                token = os.environ.get("CASCADEFADE_SIGNAL_TOKEN", "")
+                if token and self.headers.get("X-CascadeFade-Token") != token:
+                    self._send(403, b'{"error": "bad or missing signal token"}',
+                               "application/json")
+                    return
+                try:
+                    rec = signal_sink(payload)
+                except ValueError as e:
+                    self._send(400, json.dumps({"error": str(e)}).encode(),
+                               "application/json")
+                    return
+                self._send(202, json.dumps(
+                    {"recorded": True, "annotation_only": True,
+                     "note": "external signal recorded in the decision trace; "
+                             "it does NOT open positions — the gate still decides",
+                     "record": rec}).encode(), "application/json")
+            else:
+                self._send(404, b'{"error": "not found"}', "application/json")
 
     bind = os.environ.get("CASCADEFADE_BIND", "127.0.0.1")
     ThreadingHTTPServer((bind, port), Handler).serve_forever()
