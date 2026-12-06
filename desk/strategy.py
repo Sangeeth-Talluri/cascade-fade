@@ -20,13 +20,14 @@ from . import hlmath
 
 
 class Strategy:
-    def __init__(self, cfg: dict, tracker, broker, store):
+    def __init__(self, cfg: dict, tracker, broker, store, on_event=None):
         self.cfg = cfg
         self.g = cfg["gate"]
         self.ex = cfg["exits"]
         self.tracker = tracker
         self.broker = broker
         self.store = store
+        self.on_event = on_event      # optional alert hook: on_event(event, **fields)
         self.recent_decisions = []      # in-memory tail for the dashboard
         self.skips = 0
         self.pulled = 0                 # cascades traded ("pulled")
@@ -118,6 +119,10 @@ class Strategy:
         self._record(rec)
         self.store.trade({"type": "open", **rec["order"], "coin": cas.coin,
                           "ts": now, "position_id": pos["id"]})
+        if self.on_event:
+            self.on_event("order_opened", coin=cas.coin, direction=name,
+                          entry=mark, stop=stop, tp=tp, risk_usd=risk,
+                          tier=tier, burn=burn_value)
 
     def note_closed_cascades(self, closed: list, marks: dict, depths: dict):
         for cas in closed:
@@ -136,3 +141,7 @@ class Strategy:
                           "reason": t["reason"], "direction": t["direction"],
                           "entry": t["entry"], "exit": t["exit"]})
             self.store.trade({"type": "close", **t})
+            if self.on_event:
+                self.on_event("position_closed", coin=t["coin"],
+                              direction=t["direction"], entry=t["entry"],
+                              exit=t["exit"], pnl=t["pnl"], reason=t["reason"])

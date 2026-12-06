@@ -5,6 +5,7 @@ import time
 from collections import deque
 
 from . import hlmath, model
+from .alerts import Alerter
 from .broker import PaperBroker
 from .cascade import CascadeTracker
 from .feed import RestClient, WsFeed
@@ -20,7 +21,10 @@ class Engine:
         state = None if fresh else self.store.load_state()
         self.broker = PaperBroker(cfg, state)
         self.tracker = CascadeTracker(cfg)
-        self.strategy = Strategy(cfg, self.tracker, self.broker, self.store)
+        self.alerter = Alerter(cfg)
+        self.strategy = Strategy(cfg, self.tracker, self.broker, self.store,
+                                 on_event=self.alerter.notify)
+        self._known_cascades = set()
         self.coins = []
         self.marks = {}          # coin -> best current price estimate
         self.books = {}          # coin -> levels
@@ -47,9 +51,10 @@ class Engine:
     # ---- universe ------------------------------------------------------
     def select_universe(self, meta, ctxs):
         u = self.cfg["universe"]
+        disabled = set(u.get("disabled", []))
         by_name = {}
         for m, c in zip(meta["universe"], ctxs):
-            if m.get("isDelisted"):
+            if m.get("isDelisted") or m["name"] in disabled:
                 continue
             by_name[m["name"]] = (m, c)
         picked = []
@@ -151,6 +156,15 @@ class Engine:
                     if coin in self.books and coin in self.marks:
                         self.depths[coin] = hlmath.book_depth_usd(
                             self.books[coin], self.marks[coin], band)
+                # alert on cascades that started since the last tick
+                for key, cas in self.tracker.active.items():
+                    if key not in self._known_cascades:
+                        self._known_cascades.add(key)
+                        self.alerter.notify(
+                            "cascade_detected", coin=cas.coin,
+                            side=cas.cluster.side, level=cas.cluster.price,
+                            cluster_usd=cas.cluster.amount_usd)
+                self._known_cascades &= set(self.tracker.active.keys())
                 # gate first, then housekeeping (never close under a passing gate)
                 self.strategy.evaluate(self.marks, self.depths, now)
                 closed_cas = self.tracker.housekeeping(self.marks, now)
