@@ -45,6 +45,11 @@ class Alerter:
                                            "position_closed"]))
         self.timeout = float(a.get("timeout_seconds", 5))
         self.poster = poster or _default_post
+        # user-set cascade alert thresholds (gap #12): a cascade_detected
+        # alert fires only at/above BOTH floors (0 = alert on everything,
+        # the original behavior). Other events are never thresholded.
+        self.cascade_min_cluster_usd = float(a.get("cascade_min_cluster_usd", 0) or 0)
+        self.cascade_min_pull = float(a.get("cascade_min_pull", 0) or 0)
 
         self.webhook_url = a.get("webhook_url") or os.environ.get(
             a.get("webhook_url_env", "CASCADEFADE_WEBHOOK_URL"), "")
@@ -96,6 +101,11 @@ class Alerter:
         at least one channel accepted it. Never raises."""
         if not self.enabled or event not in self.events:
             return False
+        if event == "cascade_detected":
+            if fields.get("cluster_usd", 0) < self.cascade_min_cluster_usd:
+                return False
+            if fields.get("pull", 0) < self.cascade_min_pull:
+                return False
         chans = self.channels()
         if not chans:
             return False

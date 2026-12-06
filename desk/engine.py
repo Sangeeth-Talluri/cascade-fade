@@ -240,7 +240,9 @@ class Engine:
                         self.alerter.notify(
                             "cascade_detected", coin=cas.coin,
                             side=cas.cluster.side, level=cas.cluster.price,
-                            cluster_usd=cas.cluster.amount_usd)
+                            cluster_usd=cas.cluster.amount_usd,
+                            pull=cas.cluster.pull(self.marks.get(cas.coin, 0.0),
+                                                  self.depths.get(cas.coin, 0.0)))
                 self._known_cascades &= set(self.tracker.active.keys())
                 # gate first, then housekeeping (never close under a passing gate)
                 self.strategy.evaluate(self.marks, self.depths, now)
