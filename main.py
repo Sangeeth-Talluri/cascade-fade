@@ -10,6 +10,10 @@ Commands:
   run       (default) live desk on public data   main.py [--fresh] [--port N]
   demo      full desk on bundled sample data     main.py demo [--port N]
   backtest  gate/burn model over history         main.py backtest --coin SOL --hours 24
+  optimize  parameter search over backtests      main.py optimize --coin SOL --hours 24
+  montecarlo luck-vs-skill stats on a trade record  main.py montecarlo [--data-dir data]
+  wallet    paper wallet overview                main.py wallet
+  mcp       read-only MCP server (stdio)         main.py mcp
   export    CSV + HTML reports from the store    main.py export [--out-dir exports]
   status    one-shot health / wallet summary     main.py status
 
@@ -24,7 +28,8 @@ from desk.config import load_config
 from desk.dashboard import serve
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-COMMANDS = ("demo", "backtest", "export", "status")
+COMMANDS = ("demo", "backtest", "export", "status", "optimize",
+            "montecarlo", "wallet", "mcp")
 
 
 def _serve_dashboard(snapshot_provider, port, engine=None):
@@ -81,6 +86,26 @@ def cmd_status(args):
     status_main(args)
 
 
+def cmd_optimize(args):
+    from desk.optimize import main as optimize_main
+    optimize_main(args)
+
+
+def cmd_montecarlo(args):
+    from desk.montecarlo import main as montecarlo_main
+    montecarlo_main(args)
+
+
+def cmd_wallet(args):
+    from desk.wallet import main as wallet_main
+    wallet_main(args)
+
+
+def cmd_mcp(args):
+    from desk.mcp_server import main as mcp_main
+    mcp_main(args)
+
+
 def main():
     import sys
     argv = sys.argv[1:]
@@ -122,6 +147,38 @@ def main():
     if cmd == "export":
         ap.add_argument("--data-dir", default=os.path.join(ROOT, "data"))
         ap.add_argument("--out-dir", default=os.path.join(ROOT, "exports"))
+    if cmd == "optimize":
+        ap.add_argument("--coin", default="SOL")
+        ap.add_argument("--hours", type=float, default=24.0)
+        ap.add_argument("--interval", default="1m")
+        ap.add_argument("--oi-usd", type=float, default=None)
+        ap.add_argument("--depth-usd", type=float, default=None)
+        ap.add_argument("--candles-json", default=None)
+        ap.add_argument("--method", choices=("grid", "random"), default="grid")
+        ap.add_argument("--trials", type=int, default=24,
+                        help="random search: number of combos to try")
+        ap.add_argument("--seed", type=int, default=42)
+        ap.add_argument("--space", default=None,
+                        help='JSON param space, e.g. {"gate.burn_min": [0.7, 0.8]}')
+        ap.add_argument("--out", default=None)
+        ap.add_argument("--latency-ms", type=float, default=None)
+        ap.add_argument("--slippage-bps", type=float, default=None)
+        ap.add_argument("--fee-bps", type=float, default=None)
+        ap.add_argument("--queue-usd", type=float, default=None)
+    if cmd == "montecarlo":
+        ap.add_argument("--data-dir", default=os.path.join(ROOT, "data"))
+        ap.add_argument("--trades-json", default=None,
+                        help="backtest report JSON (uses its trades_list) "
+                             "instead of the store")
+        ap.add_argument("--runs", type=int, default=1000)
+        ap.add_argument("--seed", type=int, default=42)
+        ap.add_argument("--out", default=None)
+    if cmd == "wallet":
+        ap.add_argument("--data-dir", default=os.path.join(ROOT, "data"))
+        ap.add_argument("--port", type=int, default=None)
+    if cmd == "mcp":
+        ap.add_argument("--data-dir", default=os.path.join(ROOT, "data"))
+        ap.add_argument("--port", type=int, default=None)
     if cmd == "status":
         ap.add_argument("--data-dir", default=os.path.join(ROOT, "data"))
         ap.add_argument("--port", type=int, default=None)
@@ -129,7 +186,8 @@ def main():
     if cmd == "run" and getattr(args, "demo", False):
         cmd = "demo"
     {"run": cmd_run, "demo": cmd_demo, "backtest": cmd_backtest,
-     "export": cmd_export, "status": cmd_status}[cmd](args)
+     "export": cmd_export, "status": cmd_status, "optimize": cmd_optimize,
+     "montecarlo": cmd_montecarlo, "wallet": cmd_wallet, "mcp": cmd_mcp}[cmd](args)
 
 
 if __name__ == "__main__":
