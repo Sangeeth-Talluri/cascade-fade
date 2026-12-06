@@ -14,6 +14,7 @@ from .logutil import get_logger, setup_logging
 from . import settings as settings_mod
 from .store import Store
 from .strategies import build_strategy
+from .telegram_control import TelegramController
 
 
 class Engine:
@@ -34,6 +35,9 @@ class Engine:
         self.alerter = Alerter(cfg)
         self.strategy = build_strategy(cfg, self.tracker, self.broker, self.store,
                                        on_event=self.alerter.notify)
+        self.telegram = TelegramController(
+            cfg, lambda: self.snapshot, self.broker,
+            on_change=lambda: self.store.save_state(self.broker.to_state()))
         self._known_cascades = set()
         self.coins = []
         self.marks = {}          # coin -> best current price estimate
@@ -374,4 +378,9 @@ class Engine:
         self.feed = WsFeed(self.coins, self.cfg["engine"]["candle_interval"],
                            self._on_trade, self._on_book, self._on_candle)
         self.snapshot = self.build_snapshot(time.time())
+        if self.telegram.enabled:
+            import threading
+            threading.Thread(target=self.telegram.run_forever, daemon=True,
+                             name="telegram-control").start()
+            self.log("telegram control: polling for commands from the configured chat")
         await asyncio.gather(self.feed.run(), self._ctx_poller(), self._tick_loop())
