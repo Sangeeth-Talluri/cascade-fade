@@ -46,6 +46,17 @@ path in this project that can place a real order.
 - [x] **Exports** — trade/decision CSVs and a standalone HTML report, from the CLI or the dashboard
 - [x] **Status CLI** — one command answers: feed up? wallet? open positions?
 - [x] **Full decision trace** — every watch, evaluation, skip, order, and close is written to JSONL and survives restarts
+- [x] **Pluggable strategies** — the gate is one strategy in a registry; a second, pullback strategy ships to prove the plug point (`strategy.name`)
+- [x] **Risk guardrails** — equity hard stop, max daily loss, and a tighten-only `ceilings.json` the strategy cannot exceed, enforced in the broker
+- [x] **Dashboard settings panel** — edit gate thresholds, risk %, exits, per-coin toggles and the active strategy live; persisted, local-only, token-gateable
+- [x] **Two-way Telegram control** — `/status /balance /wallet /profit /daily /stop /start` from the configured chat only (off by default)
+- [x] **Backtest fill model** — optional latency, queue-position (fills can miss), slippage and fees on backtest fills; assumptions printed on every report
+- [x] **Optimizer + Monte Carlo** — grid/random parameter search with an overfitting warning, and bootstrap/significance statistics that separate the record from the luck
+- [x] **Observability** — leveled logging, `/health`, and Prometheus-format `/metrics`
+- [x] **Exchange adapters** — Hyperliquid in production; an OKX public-REST adapter (verified live) for backtest data via `--exchange okx`
+- [x] **MCP server** — read-only desk tools (`main.py mcp`) so an AI assistant can query status, positions, decisions and the wallet
+- [x] **Signal webhook** — `POST /signal` records external (e.g. TradingView-style) signals into the decision trace — annotation only, never an order
+- [x] **Docs set** — [configuration reference](docs/CONFIGURATION.md), [operations runbook](docs/OPERATIONS.md), [troubleshooting](docs/TROUBLESHOOTING.md), [strategy authoring](docs/STRATEGY-AUTHORING.md)
 
 ## Quickstart — Docker
 
@@ -82,7 +93,11 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 |---|---|
 | `main.py` / `main.py run` | Live desk on public Hyperliquid data |
 | `main.py demo` | Full desk on bundled sample data (no network) |
-| `main.py backtest --coin SOL --hours 24` | Replay the model over historical candles |
+| `main.py backtest --coin SOL --hours 24` | Replay the model over historical candles (`--exchange okx` for OKX data) |
+| `main.py optimize --coin SOL --hours 24` | Grid/random parameter search over backtests |
+| `main.py montecarlo` | Bootstrap + significance statistics over the trade record |
+| `main.py wallet` | Paper wallet overview (equity, margin, positions) |
+| `main.py mcp` | Read-only MCP server on stdio for AI assistants |
 | `main.py export` | Write `trades.csv`, `decisions.csv`, `summary.html` from the store |
 | `main.py status` | One-shot feed / wallet / positions summary |
 
@@ -106,13 +121,31 @@ The dashboard also serves the exports at `/export/trades.csv`,
    liquidation flow. Real cascades also include liquidations executed
    through the book in ways this estimator cannot separate from ordinary
    aggressive flow.
-4. **Paper fills are simulated at mark price** — no slippage, no fees,
-   no partial fills, no latency. Real fills would be worse.
+4. **Live paper fills are simulated at mark price** — no slippage, no
+   fees, no partial fills, no latency. Real fills would be worse.
+   Backtests can *model* those costs (latency, queue position,
+   slippage, fees — all configurable, all zero by default), but a
+   fill model is still a model, not the book.
 5. **Backtests are model-on-model.** The public API has no historical
    open interest or book depth, so backtests assume constant OI and
    depth and expand candles into synthetic prints. Results show how the
    gate behaves on historical price paths — they are indicative only,
    never a promise.
+6. **The optimizer's winner is the most overfit row** until it is
+   validated on windows that were not searched. The tool prints this
+   warning on every report; believe it.
+7. **Monte Carlo describes the record, not the future.** It resamples
+   the trades that already happened (paper or backtest) — statistics
+   do not launder the assumptions those trades were made under.
+8. **The settings UI is a local operator tool.** It binds localhost by
+   default; opening the bind without `CASCADEFADE_SETTINGS_TOKEN`
+   hands desk settings to anyone who can reach the port. The MCP
+   server is read-only by design, and Telegram control can halt paper
+   entries but can never touch real money — there is none here.
+9. **Multi-exchange means data, not a second live desk.** The OKX
+   adapter is public REST (universe/context/candles/books, verified
+   live 2026-12-06) feeding the backtester; the live websocket desk
+   and the cluster model are Hyperliquid-only.
 
 This project models a desk design described in a social-media post (a
 liquidation-hunting desk said to have turned $250 into $5,291 in 13.5
@@ -216,9 +249,20 @@ fastest way to see every panel working.
 
 Replays the gate/burn model over historical candles and prints trades,
 win rate, PnL, skips vs. fades, and the equity curve. Read the labeling:
-constant assumed OI and depth, synthetic prints expanded from candles,
-no slippage or fees — **model-on-model, indicative only** (see honest
-limit #5).
+constant assumed OI and depth, synthetic prints expanded from candles —
+**model-on-model, indicative only** (see honest limit #5). A fill
+model is available when you want the fills to hurt more realistically:
+
+```bash
+.venv/bin/python main.py backtest --coin SOL --hours 24 \
+    --latency-ms 250 --queue-usd 50000 --slippage-bps 5 --fee-bps 4.5
+.venv/bin/python main.py backtest --coin SOL --hours 5 --exchange okx
+```
+
+Latency delays entries to later prints; the queue model requires a
+configurable $ amount to trade through the entry level before a fill
+counts — otherwise the fill is reported MISSED. Every report prints
+its fill assumptions and filled/missed counts.
 
 ## Alerts
 
@@ -233,7 +277,13 @@ destinations through the environment — never in committed config:
 
 Events: `cascade_detected`, `order_opened` (gate pass), `position_closed`.
 A dead alert endpoint never breaks the desk — delivery failures are
-swallowed by design.
+swallowed by design. Cascade alerts can be floored with
+`alerts.cascade_min_cluster_usd` / `alerts.cascade_min_pull` so only
+large, high-pull cascades page you.
+
+Two-way control is separate: with `telegram_control.enabled`, the
+same bot also *answers* — `/status /balance /wallet /profit /daily
+/stop /start` — from the configured chat id only.
 
 ## Config (`config.json`)
 Every knob lives in one file: starting equity, risk %, simulated
@@ -241,6 +291,9 @@ leverage, universe (required / candidates / disabled), mmr, leverage
 distribution, long/short split, depth band, map refresh cadence, cascade
 band/rate window/timeout, gate thresholds, tier thresholds, exit rules,
 tick rate, dashboard port, demo seed, backtest assumptions, alerts.
+The full reference — including risk ceilings, the strategy registry,
+Telegram control, and the dashboard's live-editable subset — is in
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 ## Tests
 
@@ -251,7 +304,11 @@ tick rate, dashboard port, demo seed, backtest assumptions, alerts.
 The suite covers the spec's worked examples as vectors (liq prices
 230.38 / 41.284, pull 2.01, burn 0.88, size $62.84), gate boundaries,
 the cascade tracker, the paper broker, demo mode, alerts, exports,
-status, and the backtester. CI runs it on every push.
+status, and the backtester — plus the strategy registry, risk
+guardrails and ceilings, dashboard settings, Telegram control, the
+backtest fill model, the optimizer, Monte Carlo statistics, the
+exchange adapters, the MCP server, and the signal webhook. CI runs it
+on every push.
 
 ## What real trading WOULD require (not built, deliberately)
 - A Hyperliquid account and an **agent/API wallet** whose key can sign
