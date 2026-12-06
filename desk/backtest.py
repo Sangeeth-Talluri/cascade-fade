@@ -29,7 +29,7 @@ from . import model
 from .broker import PaperBroker
 from .cascade import CascadeTracker
 from .store import Store
-from .strategy import Strategy
+from .strategies import build_strategy
 
 INTERVAL_MS = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000}
 DISCLAIMER = ("MODEL-ON-MODEL: clusters/depth are assumptions, candles are "
@@ -85,7 +85,7 @@ def run_backtest(cfg: dict, coin: str, candles: list, oi_usd: float,
     store = Store(tmp)
     broker = PaperBroker(cfg, None)
     tracker = CascadeTracker(cfg)
-    strategy = Strategy(cfg, tracker, broker, store)
+    strategy = build_strategy(cfg, tracker, broker, store)
     marks, depths = {coin: 0.0}, {coin: depth_usd}
     equity_curve = []
     cascades_seen = set()

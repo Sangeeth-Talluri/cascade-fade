@@ -11,7 +11,7 @@ from .cascade import CascadeTracker
 from .feed import RestClient, WsFeed
 from .logutil import get_logger, setup_logging
 from .store import Store
-from .strategy import Strategy
+from .strategies import build_strategy
 
 
 class Engine:
@@ -25,8 +25,8 @@ class Engine:
         self.broker = PaperBroker(cfg, state)
         self.tracker = CascadeTracker(cfg)
         self.alerter = Alerter(cfg)
-        self.strategy = Strategy(cfg, self.tracker, self.broker, self.store,
-                                 on_event=self.alerter.notify)
+        self.strategy = build_strategy(cfg, self.tracker, self.broker, self.store,
+                                       on_event=self.alerter.notify)
         self._known_cascades = set()
         self.coins = []
         self.marks = {}          # coin -> best current price estimate
