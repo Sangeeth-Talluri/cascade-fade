@@ -1,0 +1,22 @@
+# CascadeFade — one-command run:  docker compose up --build
+# Dashboard: http://localhost:8787  (PAPER TRADING ONLY — no wallet, no keys)
+services:
+  desk:
+    build: .
+    ports:
+      - "127.0.0.1:8787:8787"   # host localhost only
+    volumes:
+      - cascadefade-data:/app/data
+    restart: unless-stopped
+
+  # Sample-data demo (no network needed):  docker compose --profile demo up demo
+  demo:
+    build: .
+    profiles: ["demo"]
+    command: ["python", "main.py", "demo"]
+    ports:
+      - "127.0.0.1:8788:8787"
+    restart: unless-stopped
+
+volumes:
+  cascadefade-data:

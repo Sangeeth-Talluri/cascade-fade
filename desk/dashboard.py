@@ -1,6 +1,9 @@
 """Local dashboard server (stdlib http.server). Serves one self-contained
-page — no external assets, no CDNs — plus /api/state JSON."""
+page — no external assets, no CDNs — plus /api/state JSON and /export/*
+downloads. Binds 127.0.0.1 by default; set CASCADEFADE_BIND=0.0.0.0
+(the Docker image does) to serve on all interfaces."""
 import json
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HTML = r"""<!DOCTYPE html>
@@ -242,4 +245,5 @@ def serve(snapshot_provider, port: int, data_dir: str = None):
             self.end_headers()
             self.wfile.write(body)
 
-    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+    bind = os.environ.get("CASCADEFADE_BIND", "127.0.0.1")
+    ThreadingHTTPServer((bind, port), Handler).serve_forever()

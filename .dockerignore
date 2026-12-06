@@ -1,0 +1,9 @@
+.git
+.venv
+data
+logs
+exports
+__pycache__
+*.pyc
+.github
+RUN-EVIDENCE.md
