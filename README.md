@@ -22,7 +22,9 @@ It never connects a wallet, never holds a private key, never signs
 anything, and never calls the exchange (order) endpoint. There is no code
 path in this project that can place a real order.
 
-*Run `main.py demo` to see the desk fully populated on bundled sample data — every panel live, no network needed. Demo data is labeled DEMO in the UI.*
+![CascadeFade dashboard in demo mode — paper wallet, estimated cluster board, cascade meter at burn 1.00, and a decision trace showing the closed take-profit fade](assets/dashboard.png)
+
+*The dashboard in demo mode: the scripted SOL cascade burned out, passed the gate, and the paper fade closed at take-profit (+$71 on the $250 paper account, all simulated). Run `main.py demo` to see the desk fully populated on bundled sample data — every panel live, no network needed. Demo data is labeled DEMO in the UI.*
 
 > **Risk disclaimer.** This is a research and education tool for studying
 > liquidation-cascade mechanics, not financial advice and not a money
