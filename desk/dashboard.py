@@ -1,0 +1,199 @@
+"""Local dashboard server (stdlib http.server). Serves one self-contained
+page — no external assets, no CDNs — plus /api/state JSON."""
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HTML = r"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>LIQ DESK — Hyperliquid Liquidation Hunter (PAPER)</title>
+<style>
+  :root{--bg:#0b0e13;--panel:#12161f;--line:#232a38;--txt:#d7dee9;--dim:#8a94a6;
+        --grn:#2ebd85;--red:#f6465d;--yel:#f0b90b;--blu:#4da3ff}
+  *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--txt);
+    font:13px/1.45 "SF Mono",ui-monospace,Menlo,Consolas,monospace}
+  header{display:flex;gap:14px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line)}
+  header h1{font-size:16px;margin:0;letter-spacing:1px}
+  .paper{background:var(--yel);color:#111;font-weight:700;padding:2px 8px;border-radius:3px}
+  .est{color:var(--yel)} .dim{color:var(--dim)} .grn{color:var(--grn)} .red{color:var(--red)}
+  .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:10px;padding:10px}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:10px;min-height:80px}
+  .panel h2{font-size:11px;letter-spacing:2px;color:var(--dim);margin:0 0 8px}
+  .big{font-size:20px;font-weight:700} table{width:100%;border-collapse:collapse}
+  td,th{padding:2px 4px;text-align:right} td:first-child,th:first-child{text-align:left}
+  th{color:var(--dim);font-weight:400;border-bottom:1px solid var(--line)}
+  .bar{height:8px;background:#1c2230;border-radius:4px;overflow:hidden}
+  .bar>i{display:block;height:100%;background:var(--grn)}
+  .bar.hot>i{background:var(--red)}
+  .w3{grid-column:span 3}.w4{grid-column:span 4}.w6{grid-column:span 6}.w8{grid-column:span 8}.w12{grid-column:span 12}
+  button{background:#1c2230;color:var(--txt);border:1px solid var(--line);border-radius:4px;
+    padding:3px 9px;cursor:pointer;font:inherit} button.on{border-color:var(--yel);color:var(--yel)}
+  .band{display:flex;align-items:center;gap:8px;margin:1px 0}
+  .band .px{width:86px;text-align:right}.band .amt{width:74px;color:var(--dim)}
+  .band .track{flex:1;height:10px;background:#1c2230;border-radius:2px;position:relative}
+  .band .fill{position:absolute;top:0;bottom:0;border-radius:2px}
+  .markline{border-top:1px dashed var(--yel);color:var(--yel);text-align:center;margin:3px 0;font-size:11px}
+  .trace{white-space:pre-wrap;word-break:break-word;font-size:12px}
+  .skip{color:var(--dim)} .enter{color:var(--grn)} canvas{width:100%;display:block}
+  @media(max-width:900px){.w3,.w4,.w6,.w8{grid-column:span 12}}
+</style></head><body>
+<header>
+  <h1>LIQ DESK // HYPERLIQUID</h1><span class="paper">PAPER MODE</span>
+  <span class="dim">liquidation-hunting desk — simulated fills at mark, no real orders, no wallet</span>
+  <span id="feed" style="margin-left:auto"></span>
+</header>
+<div style="padding:8px 14px 0" id="coins"></div>
+<div class="grid">
+  <div class="panel w3"><h2>WALLET (PAPER)</h2><div id="wallet"></div></div>
+  <div class="panel w3"><h2>LIQ MATH — TOP CLUSTER <span class="est">(ESTIMATED)</span></h2><div id="liqmath"></div></div>
+  <div class="panel w3"><h2>CASCADE METER <span class="est">(ESTIMATED FLOW)</span></h2><div id="meter"></div></div>
+  <div class="panel w3"><h2>OUTCOMES</h2><div id="outcomes"></div></div>
+
+  <div class="panel w8"><h2>CHART — <span id="chartcoin"></span> 1m CANDLES + EST. LIQ LEVELS</h2>
+    <canvas id="chart" height="240"></canvas></div>
+  <div class="panel w4"><h2>CLUSTER BOARD — BEST CLUSTER PER COIN, RANKED BY PULL</h2><div id="board"></div></div>
+
+  <div class="panel w4"><h2>LIQUIDATION MAP — <span id="mapcoin"></span> <span class="est">(ESTIMATED)</span></h2><div id="map"></div></div>
+  <div class="panel w4"><h2>LEVERAGE STACK — <span id="stackcoin"></span></h2><div id="stack"></div></div>
+  <div class="panel w4"><h2>EQUITY TODAY (PAPER)</h2><canvas id="eq" height="120"></canvas><div id="eqtxt" class="dim"></div></div>
+
+  <div class="panel w12"><h2>DECISION TRACE</h2><div id="trace" class="trace"></div></div>
+  <div class="panel w12"><h2>ENGINE LOG</h2><div id="log" class="trace dim"></div></div>
+</div>
+<script>
+let SEL = null, S = null;
+const $ = id => document.getElementById(id);
+const fmt$ = v => v==null ? "—" : "$" + Number(v).toLocaleString(undefined,{maximumFractionDigits:0});
+const fmtM = v => v==null ? "—" : "$" + (v/1e6).toFixed(1) + "M";
+const px = v => v==null ? "—" : Number(v).toPrecision(6).replace(/\.?0+$/,"");
+
+async function tick(){
+  try{ S = await (await fetch("/api/state")).json(); }catch(e){ return; }
+  if(!SEL || !S.coins[SEL]) SEL = Object.keys(S.coins)[0];
+  render();
+}
+function render(){
+  const f = S.feed;
+  $("feed").innerHTML = (f.connected ? '<span class="grn">● LIVE FEED</span>' : '<span class="red">● FEED DOWN</span>')
+    + ' <span class="dim">trades ' + ((f.msgs&&f.msgs.trades)||0) + ' · books ' + ((f.msgs&&f.msgs.l2Book)||0)
+    + ' · reconnects ' + f.reconnects + '</span>';
+  $("coins").innerHTML = Object.keys(S.coins).map(c =>
+    `<button class="${c===SEL?'on':''}" onclick="SEL='${c}';render()">${c} ${px(S.coins[c].mark)}</button>`).join(" ");
+  const w = S.wallet;
+  $("wallet").innerHTML = `<div class="big">${fmt$(w.equity)}</div>
+    <table>
+    <tr><td>All-time PnL</td><td class="${w.pnl_all>=0?'grn':'red'}">${fmt$(w.pnl_all)}</td></tr>
+    <tr><td>Today</td><td class="${w.pnl_today>=0?'grn':'red'}">${fmt$(w.pnl_today)}</td></tr>
+    <tr><td>Unrealized</td><td class="${w.unrealized>=0?'grn':'red'}">${fmt$(w.unrealized)}</td></tr>
+    <tr><td>Trades</td><td>${w.trades} (W ${w.wins} / L ${w.losses})</td></tr>
+    <tr><td>Long / Short</td><td>${w.longs} / ${w.shorts}</td></tr>
+    <tr><td>Open positions</td><td>${w.positions.length}</td></tr></table>`
+    + w.positions.map(p=>`<div>${p.coin} <span class="${p.direction>0?'grn':'red'}">${p.direction>0?'LONG':'SHORT'}</span> @ ${px(p.entry)} · stop ${px(p.stop)} · tp ${px(p.tp)} · risk ${fmt$(p.risk_usd)}</div>`).join("");
+  const t = S.top_cluster;
+  if(t) $("liqmath").innerHTML = `<div><b>${t.coin}</b> ${t.side} cluster · ${t.leverage}x · <span class="est">est.</span> ${fmtM(t.amount_usd)} @ ${px(t.price)}</div>
+    <div class="dim">mark ${px(t.mark)} · distance ${t.distance_pct.toFixed(2)}% · book depth ±2% ${fmtM(t.depth_usd)}</div>
+    <div style="margin-top:6px">Pull = cluster ÷ (distance% × depth)<br>= ${fmtM(t.amount_usd)} ÷ (${t.distance_pct.toFixed(2)} × ${fmtM(t.depth_usd)}) = <b>${t.pull.toFixed(2)}</b></div>
+    <div class="dim" style="margin-top:6px">liq px: long = entry×(1 − 1/lev + 0.5%) · short = entry×(1 + 1/lev − 0.5%)</div>`;
+  const m = S.cascade_meter;
+  if(m) $("meter").innerHTML = `<div><b>${m.coin}</b> ${m.side} cascade · level ${px(m.level)}</div>
+    <div>burn <b>${m.burn.toFixed(2)}</b> / 1.00 — gate needs ≥ 0.80</div>
+    <div class="bar ${m.burn>=0.8?'':'hot'}"><i style="width:${Math.min(m.burn*100,100)}%"></i></div>
+    <div style="margin-top:6px">rate ${fmtM(m.rate_per_min)}/min vs peak ${fmtM(m.peak_rate_per_min)}/min = <b>${(m.rate_frac*100).toFixed(0)}%</b> — gate needs ≤ 25%</div>
+    <div class="bar"><i style="width:${Math.min(m.rate_frac*100,100)}%"></i></div>
+    <div class="dim">est. liquidated ${fmtM(m.liquidated_usd)} of ${fmtM(m.cluster_usd)} · pull ${m.pull.toFixed(2)} · extreme ${px(m.extreme)}</div>`;
+  else $("meter").innerHTML = '<span class="dim">no active cascade — waiting for price to trade through a cluster level</span>';
+  const o = S.outcomes;
+  $("outcomes").innerHTML = `<table>
+    <tr><td>Fades taken</td><td>${o.fades}</td></tr>
+    <tr><td>Skips (gate said no)</td><td>${o.skips}</td></tr>
+    <tr><td>Pulled cascades</td><td>${o.pulled}</td></tr>
+    <tr><td>Cascades finished</td><td>${o.cascades_finished}</td></tr></table>`
+    + o.recent_closed.map(c=>`<div class="dim">${c.coin} ${c.side} burn ${c.burn.toFixed(2)}${c.traded?' · PULLED':''}</div>`).join("");
+  $("board").innerHTML = "<table><tr><th>coin</th><th>side</th><th>lev</th><th>level</th><th>est. $</th><th>dist%</th><th>pull</th></tr>"
+    + S.cluster_board.map(r=>`<tr><td>${r.coin}</td><td class="${r.side==='long'?'red':'grn'}">${r.side}</td><td>${r.leverage}x</td><td>${px(r.price)}</td><td>${fmtM(r.amount_usd)}</td><td>${r.distance_pct.toFixed(2)}</td><td><b>${r.pull.toFixed(2)}</b></td></tr>`).join("") + "</table>";
+  const C = S.coins[SEL];
+  $("chartcoin").textContent = SEL; $("mapcoin").textContent = SEL; $("stackcoin").textContent = SEL;
+  const cls = [...C.clusters].sort((a,b)=>b.price-a.price);
+  const maxAmt = Math.max(...cls.map(c=>c.amount_usd), 1);
+  let mapHtml = "";
+  for(const c of cls){
+    if(c.price < C.mark && cls.some(k=>k.price>C.mark) && !mapHtml.includes("markline") && c === cls.find(k=>k.price<C.mark))
+      mapHtml += `<div class="markline">— MARK ${px(C.mark)} —</div>`;
+    mapHtml += `<div class="band"><span class="px">${px(c.price)}</span>
+      <span class="track"><span class="fill" style="left:0;width:${(c.amount_usd/maxAmt*100).toFixed(1)}%;background:${c.side==='long'?'var(--red)':'var(--grn)'}"></span></span>
+      <span class="amt">${fmtM(c.amount_usd)}</span><span class="dim">${c.side} ${c.leverage}x</span></div>`;
+  }
+  $("map").innerHTML = mapHtml || '<span class="dim">building map…</span>';
+  $("stack").innerHTML = "<table><tr><th>lev</th><th>long liq px</th><th>short liq px</th></tr>"
+    + (C.stack||[]).map(r=>`<tr><td>${r.leverage}x</td><td class="red">${px(r.long_liq)}</td><td class="grn">${px(r.short_liq)}</td></tr>`).join("") + "</table>"
+    + `<div class="dim">anchored at mark ${px(C.mark)}, mmr 0.50%, isolated</div>`;
+  $("trace").innerHTML = S.decisions.map(d=>{
+    const g = d.gate ? ` <span class="${d.gate.verdict==='enter'?'enter':'skip'}">[${d.gate.verdict.toUpperCase()}${d.gate.reason?' — '+d.gate.reason:''}]</span>` : "";
+    const cl = d.cluster ? ` ${d.cluster.side} ${d.cluster.leverage}x est ${fmtM(d.cluster.amount_usd)} @ ${px(d.cluster.price)}` : "";
+    const nums = d.burn!==undefined ? ` burn ${d.burn.toFixed(2)} · rate ${(d.rate_frac*100).toFixed(0)}% of peak · pull ${d.pull!==undefined?d.pull.toFixed(2):'—'}` : "";
+    const ord = d.order ? ` → PAPER ${d.order.direction.toUpperCase()} @ ${px(d.order.entry)} risk ${fmt$(d.risk_usd)} tier ${d.tier}` : "";
+    const pnl = d.pnl!==undefined ? ` PnL <span class="${d.pnl>=0?'grn':'red'}">${fmt$(d.pnl)}</span> (${d.reason})` : "";
+    return `<div>${new Date(d.ts*1000).toLocaleTimeString()} <b>${d.coin}</b> ${d.type}${cl}${nums}${g}${ord}${pnl}</div>`;
+  }).join("") || '<span class="dim">no decisions yet</span>';
+  $("log").innerHTML = (S.log||[]).join("<br>");
+  drawChart(C); drawEq();
+}
+function drawChart(C){
+  const cv = $("chart"), ctx = cv.getContext("2d");
+  const W = cv.width = cv.clientWidth * devicePixelRatio, H = cv.height = 240 * devicePixelRatio;
+  ctx.clearRect(0,0,W,H);
+  const cd = C.candles; if(!cd || cd.length < 2) return;
+  let lo = Math.min(...cd.map(c=>c[3])), hi = Math.max(...cd.map(c=>c[2]));
+  for(const cl of C.clusters){ lo = Math.min(lo, cl.price); hi = Math.max(hi, cl.price); }
+  const pad = (hi-lo)*0.05; lo -= pad; hi += pad;
+  const X = i => i/(cd.length-1)*W, Y = p => H - (p-lo)/(hi-lo)*H;
+  ctx.strokeStyle = "#232a38"; ctx.beginPath();
+  cd.forEach((c,i)=>{ const x=X(i); ctx.moveTo(x,Y(c[2])); ctx.lineTo(x,Y(c[3])); });
+  ctx.stroke();
+  cd.forEach((c,i)=>{ const x=X(i); ctx.strokeStyle = c[4]>=c[1] ? "#2ebd85" : "#f6465d";
+    ctx.beginPath(); ctx.moveTo(x,Y(c[1])); ctx.lineTo(x,Y(c[4])); ctx.lineWidth = Math.max(2, W/cd.length*0.5); ctx.stroke(); });
+  ctx.lineWidth = 1;
+  for(const cl of C.clusters){ const y=Y(cl.price); ctx.strokeStyle = cl.side==='long' ? "rgba(246,70,93,.55)" : "rgba(46,189,133,.55)";
+    ctx.setLineDash([4,4]); ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = "#8a94a6"; ctx.font = `${10*devicePixelRatio}px monospace`;
+    ctx.fillText(`${cl.side} ${cl.leverage}x ${(cl.amount_usd/1e6).toFixed(0)}M`, 6, y-3); }
+  const y = Y(C.mark); ctx.strokeStyle = "#f0b90b"; ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke();
+  ctx.fillStyle = "#f0b90b"; ctx.fillText("MARK " + px(C.mark), W-140*devicePixelRatio, y-4);
+}
+function drawEq(){
+  const cv = $("eq"), ctx = cv.getContext("2d");
+  const W = cv.width = cv.clientWidth * devicePixelRatio, H = cv.height = 120 * devicePixelRatio;
+  ctx.clearRect(0,0,W,H);
+  const pts = S.equity_curve; if(!pts || pts.length < 2){ $("eqtxt").textContent = "collecting…"; return; }
+  const vs = pts.map(p=>p[1]), lo = Math.min(...vs), hi = Math.max(...vs), pad = (hi-lo||1)*0.2;
+  ctx.strokeStyle = "#4da3ff"; ctx.lineWidth = 1.5; ctx.beginPath();
+  pts.forEach((p,i)=>{ const x=i/(pts.length-1)*W, y=H-(p[1]-(lo-pad))/((hi+pad)-(lo-pad))*H; i?ctx.lineTo(x,y):ctx.moveTo(x,y); });
+  ctx.stroke();
+  $("eqtxt").textContent = "equity " + fmt$(vs[vs.length-1]) + " · start " + fmt$(S.wallet.start_equity) + " · today " + fmt$(S.wallet.pnl_today);
+}
+tick(); setInterval(tick, 2000);
+</script></body></html>
+"""
+
+
+def serve(snapshot_provider, port: int):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            if self.path.startswith("/api/state"):
+                body = json.dumps(snapshot_provider()).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+            elif self.path == "/" or self.path.startswith("/?"):
+                body = HTML.encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+            else:
+                self.send_response(404)
+                body = b"not found"
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()

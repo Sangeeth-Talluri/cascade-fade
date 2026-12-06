@@ -1,0 +1,19 @@
+# Local Python environment
+.venv/
+
+# Runtime state (paper-trading JSONL store, wallet state)
+data/
+
+# Runtime logs
+logs/
+
+# Bytecode caches
+__pycache__/
+*.pyc
+
+# Local secrets / env files (this project needs none — paper mode, public data only)
+.env
+.env.*
+*.key
+*.pem
+*secret*
