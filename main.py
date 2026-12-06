@@ -27,10 +27,15 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 COMMANDS = ("demo", "backtest", "export", "status")
 
 
-def _serve_dashboard(snapshot_provider, port):
+def _serve_dashboard(snapshot_provider, port, engine=None):
+    kwargs = {"data_dir": os.path.join(ROOT, "data")}
+    if engine is not None:
+        kwargs["settings_api"] = {"get": engine.settings_view,
+                                  "apply": engine.apply_settings}
+        kwargs["signal_sink"] = engine.ingest_signal
     t = threading.Thread(target=serve,
                          args=(snapshot_provider, port),
-                         kwargs={"data_dir": os.path.join(ROOT, "data")},
+                         kwargs=kwargs,
                          daemon=True)
     t.start()
     print(f"CascadeFade (PAPER) dashboard: http://localhost:{port}", flush=True)
@@ -41,7 +46,7 @@ def cmd_run(args):
     cfg = load_config(args.config)
     port = args.port or int(cfg["engine"]["dashboard_port"])
     engine = Engine(cfg, os.path.join(ROOT, "data"), fresh=args.fresh)
-    _serve_dashboard(lambda: engine.snapshot, port)
+    _serve_dashboard(lambda: engine.snapshot, port, engine=engine)
     try:
         asyncio.run(engine.run())
     except KeyboardInterrupt:
@@ -53,7 +58,7 @@ def cmd_demo(args):
     cfg = load_config(args.config)
     port = args.port or int(cfg["engine"]["dashboard_port"])
     demo = DemoEngine(cfg)
-    _serve_dashboard(lambda: demo.snapshot, port)
+    _serve_dashboard(lambda: demo.snapshot, port, engine=demo.engine)
     print("DEMO MODE — sample data only, no live feed.", flush=True)
     try:
         demo.run()

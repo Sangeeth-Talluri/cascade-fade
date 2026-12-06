@@ -54,6 +54,15 @@ HTML = r"""<!DOCTYPE html>
   <div class="panel w3"><h2>CASCADE METER <span class="est">(ESTIMATED FLOW)</span></h2><div id="meter"></div></div>
   <div class="panel w3"><h2>OUTCOMES</h2><div id="outcomes"></div></div>
 
+  <div class="panel w12"><h2>SETTINGS — LIVE, LOCAL OPERATOR TOOL</h2>
+    <div id="settings"><span class="dim">loading…</span></div>
+    <div class="dim" style="margin-top:6px">Changes apply on the next tick and persist to data/settings.json.
+    Anyone who can open this page can change them — keep the bind on 127.0.0.1, or set
+    CASCADEFADE_SETTINGS_TOKEN on the server and paste it here:
+    <input id="settoken" type="password" size="18" style="background:#1c2230;color:var(--txt);border:1px solid var(--line)">
+    <span id="setmsg"></span></div>
+  </div>
+
   <div class="panel w8"><h2>CHART — <span id="chartcoin"></span> CANDLES + EST. LIQ LEVELS
     <span style="float:right">
       <button data-tf="1" class="tfbtn on">1m</button>
@@ -199,7 +208,47 @@ function drawEq(){
   ctx.stroke();
   $("eqtxt").textContent = "equity " + fmt$(vs[vs.length-1]) + " · start " + fmt$(S.wallet.start_equity) + " · today " + fmt$(S.wallet.pnl_today);
 }
-tick(); setInterval(tick, 2000);
+const SETFIELDS = [
+  ["gate.burn_min","Gate: burn min (0-1)","num"],["gate.rate_max_frac","Gate: rate max frac (0-1)","num"],
+  ["gate.tier_burn","Gate: tier-1.5 burn (0-1)","num"],["gate.tier15_cluster_usd","Gate: tier-1.5 cluster $","num"],
+  ["paper.risk_pct","Paper risk % (0-0.10)","num"],["exits.tp_retrace","Exits: TP retrace (0-1)","num"],
+  ["exits.stop_buffer_pct","Exits: stop buffer %","num"],["exits.max_hold_seconds","Exits: max hold (s)","num"],
+  ["alerts.cascade_min_cluster_usd","Alerts: cascade min cluster $","num"],["alerts.cascade_min_pull","Alerts: cascade min pull","num"],
+  ["universe.disabled","Universe disabled (comma list)","txt"],["strategy.name","Strategy","sel"]];
+async function loadSettings(){
+  let s; try{ s = await (await fetch("/api/settings")).json(); }catch(e){ return; }
+  if(!s.values){ $("settings").innerHTML = '<span class="dim">settings API unavailable</span>'; return; }
+  const g = s.guardrails || {};
+  let h = `<div style="margin-bottom:6px">guardrails: can_open <b>${g.can_open}</b>`
+    + (g.halted ? ` · <span class="red">HARD STOP: ${g.halt_reason||""}</span> <button onclick="resumeGuard()">RESUME ENTRIES</button>` : "")
+    + (g.daily_halted ? ` · <span class="red">daily-loss halt</span>` : "")
+    + (g.manual_halt ? ` · <span class="red">operator halt (/stop)</span>` : "") + `</div>`;
+  h += SETFIELDS.map(([k,label,kind]) => {
+    const v = s.values[k];
+    if(kind === "sel") return `<label style="margin-right:12px">${label} <select id="set_${k.replace(/\./g,"_")}" style="background:#1c2230;color:var(--txt)"><option ${v==="cascade_fade"?"selected":""}>cascade_fade</option><option ${v==="pullback"?"selected":""}>pullback</option></select></label>`;
+    const val = Array.isArray(v) ? v.join(",") : v;
+    return `<label style="margin-right:12px">${label} <input id="set_${k.replace(/\./g,"_")}" value="${val}" size="10" style="background:#1c2230;color:var(--txt);border:1px solid var(--line)"></label>`;
+  }).join("") + `<button onclick="saveSettings()">APPLY LIVE</button>`;
+  $("settings").innerHTML = h;
+}
+function setDeep(obj, dotted, val){ const p = dotted.split("."); let n = obj; p.slice(0,-1).forEach(k=>n=n[k]=n[k]||{}); n[p[p.length-1]] = val; }
+async function postSettings(payload){
+  const tok = $("settoken").value;
+  const r = await fetch("/api/settings", {method:"POST", headers:{"Content-Type":"application/json", ...(tok?{"X-CascadeFade-Token":tok}:{})}, body: JSON.stringify(payload)});
+  const j = await r.json().catch(()=>({}));
+  $("setmsg").textContent = r.ok ? " applied ✓" : " error: " + (j.error || r.status);
+  if(r.ok) loadSettings();
+}
+async function saveSettings(){
+  const payload = {};
+  for(const [k,,kind] of SETFIELDS){
+    const el = $("set_" + k.replace(/\./g,"_")); if(!el) continue;
+    setDeep(payload, k, kind === "txt" || kind === "sel" ? el.value : Number(el.value));
+  }
+  postSettings(payload);
+}
+async function resumeGuard(){ postSettings({_resume_guard: true}); }
+tick(); setInterval(tick, 2000); loadSettings();
 </script></body></html>
 """
 

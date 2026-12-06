@@ -1,6 +1,7 @@
 """Engine: wires feed -> model -> cascade tracker -> strategy -> broker,
 and publishes a dashboard snapshot every tick."""
 import asyncio
+import os
 import time
 from collections import deque
 
@@ -10,6 +11,7 @@ from .broker import PaperBroker
 from .cascade import CascadeTracker
 from .feed import RestClient, WsFeed
 from .logutil import get_logger, setup_logging
+from . import settings as settings_mod
 from .store import Store
 from .strategies import build_strategy
 
@@ -21,6 +23,11 @@ class Engine:
         self.logger = get_logger("engine")
         self.rest = RestClient()
         self.store = Store(data_dir)
+        # dashboard-saved settings (data/settings.json) override config.json
+        saved = settings_mod.load_saved(data_dir)
+        if saved:
+            settings_mod.apply_overrides(cfg, saved)
+            self._settings_applied_at_boot = saved
         state = None if fresh else self.store.load_state()
         self.broker = PaperBroker(cfg, state)
         self.tracker = CascadeTracker(cfg)
@@ -51,6 +58,63 @@ class Engine:
         self.log_lines = self.log_lines[-50:]
         self.logger.info(msg)
         print(line, flush=True)
+
+    # ---- runtime settings (dashboard) ------------------------------------
+    def settings_view(self) -> dict:
+        return {"values": settings_mod.current_values(self.cfg),
+                "kinds": {k: v[0] for k, v in settings_mod.SCHEMA.items()},
+                "guardrails": self.broker.guard_state(),
+                "persisted_to": os.path.join(self.store.dir, settings_mod.FILENAME),
+                "warning": "Local operator tool: anyone who can open this "
+                           "dashboard can change these settings. Keep the "
+                           "bind on 127.0.0.1 or set CASCADEFADE_SETTINGS_TOKEN."}
+
+    def apply_settings(self, payload: dict) -> dict:
+        """Validate + apply dashboard settings live; persist them.
+        Accepts nested or flat payloads. The special flat key
+        `_resume_guard: true` clears a risk hard stop (human resume)."""
+        flat_in = settings_mod.flatten_payload(payload or {})
+        resume = bool(flat_in.pop("_resume_guard", False))
+        flat = settings_mod.validate_overrides(flat_in)
+        settings_mod.apply_overrides(self.cfg, flat)
+        if "strategy.name" in flat:
+            self.strategy = build_strategy(self.cfg, self.tracker, self.broker,
+                                           self.store, on_event=self.alerter.notify)
+            self.log(f"settings: strategy switched to {flat['strategy.name']}")
+        merged = settings_mod.load_saved(self.store.dir)
+        merged.update(flat)
+        settings_mod.save_saved(self.store.dir, merged)
+        if resume:
+            self.broker.guard.resume()
+            self.log("settings: risk hard stop cleared by operator (resume)")
+        if flat:
+            self.log(f"settings applied live: {flat}")
+        self.store.save_state(self.broker.to_state())
+        self.snapshot = self.build_snapshot(time.time())
+        return {"applied": flat, "resumed": resume}
+
+    def ingest_signal(self, payload: dict) -> dict:
+        """Inbound external signal (gap #12): recorded into the decision
+        trace as an ANNOTATION ONLY. It never opens a position and never
+        bypasses the gate — it is a note in the record saying 'someone's
+        external system flagged this coin at this time'."""
+        if not isinstance(payload, dict):
+            raise ValueError("signal must be a JSON object")
+        coin = str(payload.get("coin", "")).upper().strip()
+        if not coin:
+            raise ValueError("signal requires a 'coin'")
+        rec = {
+            "type": "external_signal", "coin": coin,
+            "signal": str(payload.get("signal", payload.get("action", "")))[:64],
+            "source": str(payload.get("source", "webhook"))[:64],
+            "note": str(payload.get("note", ""))[:280],
+            "annotation_only": True,
+            "gate": {"verdict": "annotated",
+                     "reason": "external signal recorded only — it does not "
+                               "open positions; the gate still decides"},
+        }
+        self.strategy._record(rec)
+        return rec
 
     # ---- universe ------------------------------------------------------
     def select_universe(self, meta, ctxs):
