@@ -248,3 +248,30 @@ from the assistants they already use.
   feature source.
 - Star counts are GitHub's abbreviated display values at scrape
   time (2026-12-06 ~18:34 UTC).
+
+## Built — addendum, 2026-12-06
+
+All 12 gaps above were built the same day they were scraped. The
+paper-only structure is unchanged: nothing below adds a wallet, keys,
+signing, or a real order path. Test suite: 49 → 132 tests, all green.
+
+| # | Gap | Closed by | Notes |
+|---|---|---|---|
+| 1 | Pluggable strategy framework | `f737e16` | `StrategyBase` + registry; `cascade_fade` default, `pullback` ships as the second strategy; `strategy.name` selects, switchable live from the UI |
+| 2 | Two-way Telegram control | `5746fde` | Long-poll commands `/status /balance /wallet /profit /daily /stop /start`, configured chat only, off by default |
+| 3 | Manage from the Web UI | `fdf637a` | Whitelisted settings applied live, persisted to `data/settings.json`, optional `CASCADEFADE_SETTINGS_TOKEN`; local-only risk stated in UI copy and docs |
+| 4 | Account-level risk guardrails | `9c3b6c3` | Equity hard stop (closes positions), max daily loss, operator halt, tighten-only `ceilings.json` — all enforced in the broker |
+| 5 | Parameter optimization | `aef0880` | `main.py optimize` grid/random over gate + exit params, scored by the backtester, overfitting warning printed on every report |
+| 6 | Backtest realism | `9643843` | Fill model: latency (later-print fills), queue position (fills can MISS), slippage, fees — configurable, defaults reproduce legacy fills; assumptions printed |
+| 7 | Monte Carlo + significance | `7afb3d7` | `main.py montecarlo`: bootstrap distributions, order-shuffle drawdown, sign-flip p-value, plain-language read |
+| 8 | Operator observability | `dba916f` | `cascadefade.*` leveled logging (config/env), `/health`, `/metrics` (Prometheus) |
+| 9 | Multi-exchange support | `795a3ff` | Adapter interface + Hyperliquid production adapter + **OKX public-REST adapter, verified live from the build machine 2026-12-06** (universe/ctx/candles/books; 544-instrument universe). Bybit and Binance public APIs are geo-blocked from that machine, so OKX is the second venue. REST data only — the live desk stays Hyperliquid |
+| 10 | Dedicated docs | `1bf5dfe` | `docs/CONFIGURATION.md`, `docs/OPERATIONS.md`, `docs/TROUBLESHOOTING.md`, `docs/STRATEGY-AUTHORING.md` |
+| 11 | MCP / AI-assistant access | `02e09c8` | `main.py mcp` — stdio MCP, five read-only tools; no trade controls exist |
+| 12 | Niche items | `fdf637a`, `4885823`, `02e09c8` | `POST /signal` webhook (annotation only, never bypasses the gate), user-set cascade alert floors (`cascade_min_cluster_usd` / `cascade_min_pull`), wallet overview (`main.py wallet`, Telegram `/wallet`, MCP `desk_wallet`) |
+
+Honest remainders: the OKX adapter is REST-only (no OKX websocket
+desk; the cluster model stays calibrated to Hyperliquid data), the
+backtest fill model is still a model (limit #4/#5 in the README), and
+the settings UI's security model is "localhost + optional token" —
+all stated where a user will meet them.
