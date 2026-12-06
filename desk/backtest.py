@@ -303,11 +303,19 @@ def render_text(r: dict) -> str:
 
 def main(args):
     from .config import load_config
+    from .exchanges import get_adapter
     from .feed import RestClient
     cfg = load_config(args.config)
+    exchange = getattr(args, "exchange", None) or \
+        (cfg.get("exchange", {}) or {}).get("name", "hyperliquid")
+    adapter = get_adapter(exchange)
     if args.candles_json:
         with open(args.candles_json) as f:
             candles = json.load(f)
+    elif exchange != "hyperliquid":
+        end_ms = int(time.time() * 1000)
+        start_ms = end_ms - int(args.hours * 3600 * 1000)
+        candles = adapter.candles(args.coin, args.interval, start_ms, end_ms)
     else:
         rest = RestClient()
         end_ms = int(time.time() * 1000)
@@ -319,8 +327,7 @@ def main(args):
     if oi is None:
         oi = 100_000_000.0
         try:
-            from .feed import RestClient
-            meta, ctxs = RestClient().meta_and_ctxs()
+            meta, ctxs = adapter.meta_and_ctxs([args.coin])
             for m, c in zip(meta["universe"], ctxs):
                 if m["name"] == args.coin:
                     oi = float(c["openInterest"]) * float(c["markPx"])

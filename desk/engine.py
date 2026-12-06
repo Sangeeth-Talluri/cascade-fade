@@ -22,6 +22,11 @@ class Engine:
         self.cfg = cfg
         setup_logging(cfg)
         self.logger = get_logger("engine")
+        _exch = (cfg.get("exchange", {}) or {}).get("name", "hyperliquid")
+        if _exch != "hyperliquid":
+            self.logger.warning(
+                "exchange=%s configures the backtest/data tooling only; the "
+                "LIVE desk (websocket + cluster model) is Hyperliquid-only", _exch)
         self.rest = RestClient()
         self.store = Store(data_dir)
         # dashboard-saved settings (data/settings.json) override config.json

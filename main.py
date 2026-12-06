@@ -135,6 +135,8 @@ def main():
         ap.add_argument("--out", default=None, help="write the JSON report here")
         ap.add_argument("--candles-json", default=None,
                         help="read candles from a local JSON file instead of the API")
+        ap.add_argument("--exchange", default=None,
+                        help="data adapter for candles/OI: hyperliquid (default) or okx")
         ap.add_argument("--latency-ms", type=float, default=None,
                         help="fill model: entry latency in ms (fills at a later print)")
         ap.add_argument("--slippage-bps", type=float, default=None,
