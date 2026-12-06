@@ -108,7 +108,8 @@ class Strategy:
         rec["tier"] = tier
         rec["risk_usd"] = risk
         if pos is None:
-            rec["gate"] = {"verdict": "skip", "reason": "invalid stop distance"}
+            rec["gate"] = {"verdict": "skip",
+                           "reason": self.broker.last_block_reason or "invalid stop distance"}
             self._record(rec)
             return
         rec["order"] = {"direction": name, "entry": mark, "stop": stop, "tp": tp,

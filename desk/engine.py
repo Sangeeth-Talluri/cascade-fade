@@ -178,7 +178,14 @@ class Engine:
                     float(self.cfg["exits"]["max_hold_seconds"]), self.marks, now)
                 if closed_tr:
                     self.strategy.note_closed_trades(closed_tr)
-                if closed_tr or closed_cas:
+                risk = self.broker.risk_events(self.marks, now)
+                if risk["events"]:
+                    for ev in risk["events"]:
+                        self.log(f"RISK GUARDRAIL: {ev} — "
+                                 f"{self.broker.guard.halt_reason or 'entries halted'}")
+                if risk["closed"]:
+                    self.strategy.note_closed_trades(risk["closed"])
+                if closed_tr or closed_cas or risk["closed"] or risk["events"]:
                     self.store.save_state(self.broker.to_state())
                 if now - self._last_equity_point >= 30:
                     eq = self.broker.equity + self.broker.unrealized(self.marks)
@@ -254,6 +261,9 @@ class Engine:
                                            for c in self.tracker.finished[-6:]]},
             "equity_curve": self.equity_curve,
             "log": self.log_lines[-8:],
+            "guardrails": b.guard_state(),
+            "entries_halted": not b.guard.can_open(),
+            "strategy": (self.cfg.get("strategy", {}) or {}).get("name", "cascade_fade"),
         }
         return snap
 

@@ -14,11 +14,18 @@ beyond the cascade extreme, so:
 import time
 import uuid
 
+from .risk import RiskGuard, load_ceilings
+
 
 class PaperBroker:
     def __init__(self, cfg: dict, state: dict = None):
         p = cfg["paper"]
-        self.sim_leverage = float(p["sim_leverage"])
+        state = state or {}
+        self.ceilings = load_ceilings(cfg)
+        self.sim_leverage = min(float(p["sim_leverage"]),
+                                float(self.ceilings["max_sim_leverage"]))
+        self.guard = RiskGuard(self.ceilings, state.get("risk"))
+        self.last_block_reason = ""
         state = state or {}
         self.equity = float(state.get("equity", p["starting_equity"]))
         self.start_equity = float(p["starting_equity"])
@@ -32,6 +39,8 @@ class PaperBroker:
         }
         self.day_key = state.get("day_key", "")
         self.day_start_equity = float(state.get("day_start_equity", self.equity))
+        if self.guard.peak_equity < self.equity:
+            self.guard.peak_equity = self.equity
 
     # ---- day rollover -------------------------------------------------
     def roll_day(self, now: float = None):
@@ -39,6 +48,7 @@ class PaperBroker:
         if day != self.day_key:
             self.day_key = day
             self.day_start_equity = self.equity
+            self.guard.roll_day()
 
     def pnl_today(self) -> float:
         return self.equity - self.day_start_equity
@@ -48,6 +58,16 @@ class PaperBroker:
                       now=None, meta=None):
         """direction: +1 long, -1 short. Returns the position dict."""
         now = now or time.time()
+        if not self.guard.can_open():
+            self.last_block_reason = self.guard.block_reason()
+            return None
+        if self.guard.positions_full(len(self.positions)):
+            self.last_block_reason = (
+                f"risk guardrail: max open positions "
+                f"({int(self.ceilings['max_open_positions'])}) reached")
+            return None
+        risk_usd = self.guard.clamp_risk(risk_usd, self.equity)
+        self.last_block_reason = ""
         dist = abs(entry_px - stop_px) / entry_px
         if dist <= 0 or entry_px <= 0:
             return None
@@ -130,7 +150,33 @@ class PaperBroker:
             "meta": pos.get("meta", {}),
         }
 
+    # ---- account-level guardrails --------------------------------------
+    def risk_events(self, marks: dict, now: float = None) -> dict:
+        """Per-tick guardrail check. On an equity hard stop (when the
+        ceiling says so) every open position is closed at mark. Returns
+        {"events": [...], "closed": [trade, ...]}."""
+        now = now or time.time()
+        total = self.equity + self.unrealized(marks)
+        events = self.guard.update(total, self.day_start_equity)
+        closed = []
+        if "hard_stop" in events and self.ceilings["hard_stop_closes_positions"]:
+            for pos in list(self.positions):
+                m = marks.get(pos["coin"], pos["entry"])
+                closed.append(self._close(pos, m, "risk_hard_stop", now))
+        return {"events": events, "closed": closed}
+
+    def guard_state(self) -> dict:
+        g = self.guard
+        return {"can_open": g.can_open(), "halted": g.halted,
+                "daily_halted": g.daily_halted, "manual_halt": g.manual_halt,
+                "halt_reason": g.halt_reason, "peak_equity": g.peak_equity,
+                "ceilings": {k: self.ceilings[k] for k in
+                             ("max_risk_pct", "max_open_positions",
+                              "max_sim_leverage", "max_daily_loss_pct",
+                              "max_drawdown_pct")}}
+
     def to_state(self) -> dict:
         return {"equity": self.equity, "positions": self.positions,
                 "stats": self.stats, "day_key": self.day_key,
-                "day_start_equity": self.day_start_equity}
+                "day_start_equity": self.day_start_equity,
+                "risk": self.guard.to_state()}

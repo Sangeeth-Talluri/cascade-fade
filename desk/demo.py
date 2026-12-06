@@ -162,6 +162,9 @@ class DemoEngine:
             float(self.cfg["exits"]["max_hold_seconds"]), e.marks, self.sim_now)
         if closed_tr:
             e.strategy.note_closed_trades(closed_tr)
+        risk = e.broker.risk_events(e.marks, self.sim_now)
+        if risk["closed"]:
+            e.strategy.note_closed_trades(risk["closed"])
         eq = e.broker.equity + e.broker.unrealized(e.marks)
         e.equity_curve.append([self.sim_now, eq])
         e.equity_curve = e.equity_curve[-600:]
