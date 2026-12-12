@@ -100,9 +100,25 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | `main.py mcp` | Read-only MCP server on stdio for AI assistants |
 | `main.py export` | Write `trades.csv`, `decisions.csv`, `summary.html` from the store |
 | `main.py status` | One-shot feed / wallet / positions summary |
+| `main.py memecoin` | Paper memecoin scanner simulation (six-module score, >65 gate, -14% stop) |
 
 The dashboard also serves the exports at `/export/trades.csv`,
 `/export/decisions.csv`, and `/export/summary.html`.
+
+## Memecoin scanner (paper simulation)
+
+`main.py memecoin` rebuilds the viral "AI bot scans fresh memecoins while
+you sleep" recipe as a paper desk: six scoring modules (dev wallet,
+liquidity/LP burn, holders, volume quality, social buzz, sell-test),
+composite score > 65, spot only, one position, -14% stop, hard vetoes
+(honeypot, repeat rugger, unburned LP). Fills model fees + slippage, and
+**rugs gap through the stop** — a drained pool pays you near zero, not
+-14%. On honest synthetic base rates (12% rug, 8% honeypot, 10% pump,
+70% fade; noisy features), 30 seeded 6-hour runs turned a $40 paper
+account into a **median $5.31, profitable 0/30**. That is the expected
+outcome of this strategy shape; screenshots claiming $40 -> $1,328
+overnight are survivorship, not a system. PAPER / ESTIMATED only — no
+wallet, no keys, no real orders, ever.
 
 ## The honest limits (read this before believing any number)
 

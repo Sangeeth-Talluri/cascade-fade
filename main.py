@@ -29,7 +29,7 @@ from desk.dashboard import serve
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 COMMANDS = ("demo", "backtest", "export", "status", "optimize",
-            "montecarlo", "wallet", "mcp")
+            "montecarlo", "wallet", "mcp", "memecoin")
 
 
 def _serve_dashboard(snapshot_provider, port, engine=None):
@@ -99,6 +99,11 @@ def cmd_montecarlo(args):
 def cmd_wallet(args):
     from desk.wallet import main as wallet_main
     wallet_main(args)
+
+
+def cmd_memecoin(args):
+    from desk.memecoin import main as memecoin_main
+    memecoin_main(args)
 
 
 def cmd_mcp(args):
@@ -181,6 +186,10 @@ def main():
     if cmd == "mcp":
         ap.add_argument("--data-dir", default=os.path.join(ROOT, "data"))
         ap.add_argument("--port", type=int, default=None)
+    if cmd == "memecoin":
+        ap.add_argument("--tokens", type=int, default=1938)
+        ap.add_argument("--equity", type=float, default=40.0)
+        ap.add_argument("--seed", type=int, default=42)
     if cmd == "status":
         ap.add_argument("--data-dir", default=os.path.join(ROOT, "data"))
         ap.add_argument("--port", type=int, default=None)
@@ -189,7 +198,8 @@ def main():
         cmd = "demo"
     {"run": cmd_run, "demo": cmd_demo, "backtest": cmd_backtest,
      "export": cmd_export, "status": cmd_status, "optimize": cmd_optimize,
-     "montecarlo": cmd_montecarlo, "wallet": cmd_wallet, "mcp": cmd_mcp}[cmd](args)
+     "montecarlo": cmd_montecarlo, "wallet": cmd_wallet, "mcp": cmd_mcp,
+     "memecoin": cmd_memecoin}[cmd](args)
 
 
 if __name__ == "__main__":
