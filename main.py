@@ -16,6 +16,7 @@ Commands:
   mcp       read-only MCP server (stdio)         main.py mcp
   export    CSV + HTML reports from the store    main.py export [--out-dir exports]
   status    one-shot health / wallet summary     main.py status
+  proof     walk-forward proof pipeline          main.py proof --coin BTC --days 180
 
 Dashboard: http://localhost:8787
 """
@@ -29,7 +30,7 @@ from desk.dashboard import serve
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 COMMANDS = ("demo", "backtest", "export", "status", "optimize",
-            "montecarlo", "wallet", "mcp", "memecoin")
+            "montecarlo", "wallet", "mcp", "memecoin", "proof")
 
 
 def _serve_dashboard(snapshot_provider, port, engine=None):
@@ -104,6 +105,11 @@ def cmd_wallet(args):
 def cmd_memecoin(args):
     from desk.memecoin import main as memecoin_main
     memecoin_main(args)
+
+
+def cmd_proof(args):
+    from desk.proof import main as proof_main
+    proof_main(args)
 
 
 def cmd_mcp(args):
@@ -190,6 +196,15 @@ def main():
         ap.add_argument("--tokens", type=int, default=1938)
         ap.add_argument("--equity", type=float, default=40.0)
         ap.add_argument("--seed", type=int, default=42)
+    if cmd == "proof":
+        ap.add_argument("--coin", default="BTC")
+        ap.add_argument("--days", type=int, default=90)
+        ap.add_argument("--seed", type=int, default=42)
+        ap.add_argument("--offline", action="store_true",
+                        help="seeded synthetic data instead of public API")
+        ap.add_argument("--journal", default=None,
+                        help="append every signal/fill/fee to this JSONL")
+        ap.add_argument("--out", default=None)
     if cmd == "status":
         ap.add_argument("--data-dir", default=os.path.join(ROOT, "data"))
         ap.add_argument("--port", type=int, default=None)
@@ -199,7 +214,7 @@ def main():
     {"run": cmd_run, "demo": cmd_demo, "backtest": cmd_backtest,
      "export": cmd_export, "status": cmd_status, "optimize": cmd_optimize,
      "montecarlo": cmd_montecarlo, "wallet": cmd_wallet, "mcp": cmd_mcp,
-     "memecoin": cmd_memecoin}[cmd](args)
+     "memecoin": cmd_memecoin, "proof": cmd_proof}[cmd](args)
 
 
 if __name__ == "__main__":

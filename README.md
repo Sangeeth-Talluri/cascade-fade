@@ -56,6 +56,7 @@ path in this project that can place a real order.
 - [x] **Exchange adapters** — Hyperliquid in production; an OKX public-REST adapter (verified live) for backtest data via `--exchange okx`
 - [x] **MCP server** — read-only desk tools (`main.py mcp`) so an AI assistant can query status, positions, decisions and the wallet
 - [x] **Signal webhook** — `POST /signal` records external (e.g. TradingView-style) signals into the decision trace — annotation only, never an order
+- [x] **Proof pipeline** — `main.py proof`: walk-forward backtest + journal + kill criteria on real funding/candle data; funding harvest UNPROVEN (+0.12% OOS), vol breakout DEAD (-7.58% OOS) — see [strategy research](docs/STRATEGY-RESEARCH.md) and [proof roadmap](docs/ROADMAP-PROOF.md)
 - [x] **Docs set** — [configuration reference](docs/CONFIGURATION.md), [operations runbook](docs/OPERATIONS.md), [troubleshooting](docs/TROUBLESHOOTING.md), [strategy authoring](docs/STRATEGY-AUTHORING.md)
 
 ## Quickstart — Docker
